@@ -1,7 +1,7 @@
 # LLM 流式回复（打字机效果）消息方案
 
 > 日期：2026-09-03
-> 状态：草案（待评审）
+> 状态：实施中（阶段一服务端通路已落地，见文末「实施记录」；阶段二前端 / 阶段三 bot 联调待做）
 > 范围：Pomelo 服务端 + pomelo-web 前端 SDK
 
 ## 一、背景与目标
@@ -36,7 +36,7 @@ snowflake.nextId()                          // 服务端消息 id
   → publishC2CNotify(record)                // 组 PB/JSON push，PushRouter.push
 ```
 
-推送按收件人 codec 组包（PB `C2CNotify` / JSON），`content` 还会过
+推送按收件人组包（PB `C2CNotify`，JSON codec 已移除），`content` 还会过
 `mediaUrlSigner.signContent(...)` 做媒体签名（文本原样返回）。整段逻辑是
 **"落一条 → 推一条"**，天然没有"推一半"的中间态。
 
@@ -113,17 +113,18 @@ message StreamPublishReq {
 }
 ```
 
-`common.proto` 的 `Cmd` 增加（取 0x00B0 段，避开已用的 0x00A0/0x00A1，且 < 256
-满足 `ProtobufCodec` 的 Parser[256] 约束）：
+`common.proto` 的 `Cmd` 增加（0xB0 段已被音视频通话占用，实际落位 **0xD0 段**，
+避开 UPLOAD 0xA0 / CALL 0xB0 / PROFILE 0xC0，且 < 256 满足 `ProtobufCodec` 的
+Parser[256] 约束）：
 
 ```proto
-CMD_STREAM_PUBLISH_REQ  = 0x00B0; // bot C→S 上行分片 / 收尾
-CMD_STREAM_NOTIFY       = 0x00B1; // S→C 分片推送（目标用户）
+CMD_STREAM_PUBLISH_REQ  = 0x00D0; // bot C→S 上行分片 / 收尾
+CMD_STREAM_PUBLISH_RESP = 0x00D1; // S→C bot 上行处理响应（受理确认 / 落库结果）
+CMD_STREAM_NOTIFY       = 0x00D2; // S→C 分片推送（目标用户）
 ```
 
-> PB 与 JSON 双 codec 都要支持：服务端按收件人 codec 组包（复用
-> `routeTable.resolveCodec` 模式）；pomelo-web 走 JSON codec，改动是类型层。
-> 改完执行 `./mvnw protobuf:compile`，涉及 JS 端 PB 镜像时再跑
+> 后端 JSON codec 已移除（2026-09-03 remove-json-codec-plan），推送一律按
+> Protobuf 组包。改完执行 `./mvnw protobuf:compile`，涉及 JS 端 PB 镜像时再跑
 > `cd src/test/resources && npm run proto`。
 
 ### 5.2 生成端（LLM bot）接入形态
@@ -250,12 +251,12 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 ## 八、分阶段实施计划
 
 ### 阶段一：协议 + 服务端通路（P0，打通分片通道）
-- [ ] `stream/stream.proto` 新文件；`Cmd` 加 0x00B0/0x00B1；`./mvnw protobuf:compile`
-- [ ] `ProtobufCodec` 注册新 cmd；`MessageDispatcher.registerDefaultHandlers`
-- [ ] `StreamService`：finish=false 只 push（PB/JSON 双组包）；finish=true 走
-      `fetchNextSequence + save`（复用 `MessageServiceImpl.buildConversationId`）
-- [ ] bot 上行处理：`CMD_STREAM_PUBLISH_REQ` handler，鉴权（仅 bot）
-- [ ] 单测：push 不落库 / finish 恰落一条且带有效 seq / 离线只落库不推
+- [x] `stream/stream.proto` 新文件；`Cmd` 落位 0x00D0~0x00D2；`./mvnw protobuf:compile`
+- [x] `ProtobufCodec` 注册新 cmd；`MessageDispatcher.cmdToAddress` 增加 `logic.stream`
+- [x] `StreamService`：finish=false 只 push（Protobuf 组包）；finish=true 走
+      `fetchNextSequence + saveIdempotent`（复用 `MessageRecord.buildConversationId`）
+- [x] bot 上行处理：`CMD_STREAM_PUBLISH_REQ` handler，双重校验（白名单 + 预期流登记）
+- [x] 单测：push 不落库 / finish 恰落一条且带有效 seq / 离线只落库不推
 
 ### 阶段二：pomelo-web 客户端（P0，打字机可见）
 - [ ] SDK 增加 `STREAM_NOTIFY` 分支与 `'stream'` 事件（含乱序/重发校验）
@@ -278,3 +279,31 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
    用户看到的就是 bot 自己发的正式消息，沿用 C2C 的送达回执即可，不额外加。
 4. 打字机节奏由谁控制：后端按 LLM 原始 token 节奏推（推荐，前端零节流最平滑），
    还是前端节流？取决于后续真实 LLM 的平均 token 速率，留到联调定。
+
+## 十、实施记录（2026-10-13，分支 feat/llm-stream）
+
+阶段一（协议 + 服务端通路）已落地，与草案的差异与落点如下：
+
+| 项 | 草案 | 实际实施 |
+|---|------|---------|
+| Cmd 段位 | 0x00B0/0x00B1 | **0x00D0/0x00D1/0x00D2**（0xB0 段已被 CALL 占用），新增 `CMD_STREAM_PUBLISH_RESP` 承载逐片受理与收尾结果 |
+| 推送组包 | PB/JSON 双组包 | Protobuf 单组包（JSON codec 已移除） |
+| 会话归属校验 | `conversation_id` 上行携带 + 校验存在 | 改为**预期流登记**：C2CService 投递给 bot 时预分配 `stream_id` 并在 Redis 登记绑定 `(botId, recipientId)`（`stream:expect:{id}`，TTL `stream.expectTtlMs`），经 `C2CNotify.message.ext["stream_id"]` 下发；上行按 stream_id 校验绑定，比会话串更强（bot 只能对 pomelo 亲自签发的流上行），且天然保证"一条 C2C 至多一条流" |
+| finish 幂等 | save 失败回 error_code，bot 重试 | `client_msg_id = stream_id` + `saveIdempotent`（`ON CONFLICT DO NOTHING` 不指定冲突目标，主键与幂等键冲突均跳过）；重试命中后查回原消息回填原 seq。seq 取号/落库失败时登记不消费，bot 可安全重试 |
+| 限流 | delta 累计硬上限 + 频率限制 | 单分片 `stream.maxChunkBytes`（64KB）+ 单流累计 `stream.maxStreamBytes`（256KB，Redis Lua 原子累计并续期 TTL），超限即**整条流作废**（登记清理，后续 finish 一并 NOT_FOUND）。分片频率限制未做（bot 为白名单第一方账号，威胁模型按"防 bug 死循环"而非"防恶意"） |
+| 转推内容 | 透传 chunk | 服务端**重建** StreamNotify：senderId 用会话身份、created_at 用服务器时间，ext 不回显（防伪造/防放大） |
+| 鉴权 | 仅 bot 账号可发 | `stream.botUserIds` 配置白名单（逗号分隔，空=整条通道关闭）+ 预期流归属双重校验；未认证连接被网关既有逻辑拦截 |
+
+服务端落点：
+
+- `pomelo-common`：`stream/stream.proto`（StreamChunk / StreamPublishReq / StreamPublishResp）、
+  `common.proto` Cmd 0xD0 段、`ProtobufCodec` 注册
+- `pomelo-gateway`：`MessageDispatcher.cmdToAddress` → `logic.stream`
+- `pomelo-logic-server`：`StreamService`（prepareStream / 分片转推 / 收尾落库）、`StreamConfig`、
+  `StreamStateStore` + `RedisStreamStateStore`（Lua 原子累计）、`StreamPublishRequest` DTO、
+  `MessageRepository.saveIdempotent`、`C2CService` 预下发 stream_id、`LogicVerticle` 接线
+- 配置：`conf/config.yaml` `stream:` 段（`POMELO_STREAM_*` 环境变量可覆盖）
+- 指标：`im.stream.publish.latency{type}` / `im.stream.publish.total{type,result}`
+
+群聊（C2G）延伸仍按草案第七节留待二期。阶段二（pomelo-web SDK + store + 打字机 UI）
+与阶段三（mock bot + 端到端联调）在 pomelo-web 仓库与本仓库后续分支进行。

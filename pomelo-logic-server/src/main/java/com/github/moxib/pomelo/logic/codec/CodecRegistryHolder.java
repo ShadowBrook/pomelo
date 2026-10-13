@@ -23,6 +23,7 @@ import com.github.moxib.pomelo.logic.model.requests.KickMemberRequest;
 import com.github.moxib.pomelo.logic.model.requests.LoginRequest;
 import com.github.moxib.pomelo.logic.model.requests.PullRequest;
 import com.github.moxib.pomelo.logic.model.requests.SearchRequest;
+import com.github.moxib.pomelo.logic.model.requests.StreamPublishRequest;
 import com.github.moxib.pomelo.logic.model.requests.TransferGroupRequest;
 import com.github.moxib.pomelo.logic.model.requests.UpdateGroupRequest;
 import com.github.moxib.pomelo.logic.model.requests.UploadRequest;
@@ -35,6 +36,7 @@ import com.github.moxib.pomelo.proto.group.GroupMgmtProto;
 import com.github.moxib.pomelo.proto.group.GroupProto;
 import com.github.moxib.pomelo.proto.pull.PullProto;
 import com.github.moxib.pomelo.proto.relation.RelationProto;
+import com.github.moxib.pomelo.proto.stream.StreamProto;
 import com.github.moxib.pomelo.proto.upload.UploadProto;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
@@ -130,6 +132,10 @@ public final class CodecRegistryHolder {
       CallEndRequest::fromProto, CallEndRequest.class);
     r.registerProtobuf(CMD_CALL_TOKEN_REQ_VALUE, CallProto.CallTokenReq.parser(),
       CallTokenRequest::fromProto, CallTokenRequest.class);
+
+    // LLM 流式回复（bot 上行分片）
+    r.registerProtobuf(CMD_STREAM_PUBLISH_REQ_VALUE, StreamProto.StreamPublishReq.parser(),
+      StreamPublishRequest::fromProto, StreamPublishRequest.class);
 
     return r;
   }

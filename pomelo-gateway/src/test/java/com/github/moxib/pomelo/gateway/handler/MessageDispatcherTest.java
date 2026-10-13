@@ -103,6 +103,30 @@ public class MessageDispatcherTest {
   }
 
   @Test
+  @DisplayName("未认证连接发送流式分片上行被拒绝")
+  void unauthenticatedStreamPublishIsRejected(VertxTestContext ctx) {
+    SessionRegistry registry = new SessionRegistry(vertx);
+    MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, 90000);
+    CapturingConnection conn = new CapturingConnection();
+
+    ImMessage request = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0).cmd(CMD_STREAM_PUBLISH_REQ_VALUE).messageId("sp1")
+      .varHeaders(Map.of("userId", "42"))
+      .build();
+    dispatcher.dispatch(conn, request);
+
+    vertx.setTimer(100, id -> ctx.verify(() -> {
+      assertEquals(1, conn.written.size(), "未认证流式上行不应被转发，只应收到一条错误响应");
+      ImMessage resp = parseFrame(conn.written.get(0));
+      assertEquals(CMD_ERROR_VALUE, resp.getCmd());
+      CommonProto.ErrorBody err = CommonProto.ErrorBody.parseFrom(resp.getBody());
+      assertEquals(ErrorCode.UNAUTHORIZED.getCode(), err.getCode());
+      ctx.completeNow();
+    }));
+  }
+
+  @Test
   @DisplayName("未认证连接的心跳正常放行")
   void unauthenticatedPingIsAllowed(VertxTestContext ctx) {
     SessionRegistry registry = new SessionRegistry(vertx);

@@ -177,6 +177,14 @@ enum Cmd {
     // S→C 更新资料响应
     CMD_PROFILE_UPDATE_RESP = 0x00C1;
 
+    // LLM 流式回复（0xD0 段避开 PROFILE 0xC0）
+    // C→S bot 上报流式分片（finish=true 触发收尾落库）
+    CMD_STREAM_PUBLISH_REQ  = 0x00D0;
+    // S→C bot 上报处理响应（受理确认 / 落库结果）
+    CMD_STREAM_PUBLISH_RESP = 0x00D1;
+    // S→C 流式分片推送（推给目标用户，瞬态：不落库不占 seq）
+    CMD_STREAM_NOTIFY       = 0x00D2;
+
     // S→C 通用错误响应
     CMD_ERROR = 0xFFFF;
 }

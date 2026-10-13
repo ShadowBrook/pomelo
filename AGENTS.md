@@ -75,6 +75,7 @@ Gateways register **per-user per-platform** routes (`userId:platform` 槽位：w
 
 - `docs/2026-09-08-reply-and-forward-message-design.md` — 引用（快照式 ReplySnippet + reply_json 列 + 服务端反查覆盖）与转发（单条零协议改动 / 合并 FORWARD=8 + 签名器嵌套注入）设计（未实施）
 - `docs/2026-09-18-remove-push-broadcast-design.md` — 取消推送广播兜底：离线/死节点丢弃由 seq + PULL 补偿，单进程改本地点对点投递
+- `docs/2026-09-03-llm-stream-message-design.md` — LLM 流式回复（打字机）方案：分片瞬态推送不落库不占 seq（CMD_STREAM_NOTIFY），收尾以预下发 stream_id 落一条正式 C2C 消息；阶段一服务端通路已实施（Cmd 0xD0 段，`stream.botUserIds` 白名单，空=通道关闭）
 - `docs/2026-09-08-message-model-and-conversation-key-design.md` — 消息扩散模型（单聊写扩散信箱 / 群聊读融合时间线）与会话键（c2c conversation_id / group group_id）设计决策
 - `docs/2026-09-07-seqsvr-subscription-loss-incident.md` — 2026-09-07 seqsvr 订阅丢失事故分析与加固（P1–P9）
 

@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package im.stream;
+
+option java_package = "com.github.moxib.pomelo.proto.stream";
+option java_outer_classname = "StreamProto";
+
+// ============================================================================
+// LLM 流式回复（打字机效果）消息体
+//
+// 流式分片是瞬态推送，不是消息：不落库、不占收件人 seq、不走全量 ACK。
+// 流结束后服务端把完整文本作为一条正式 C2C 消息落库，messageId = stream_id
+// （服务端在该 bot 收到 C2CNotify 时经 message.ext["stream_id"] 预下发），
+// 历史拉取/离线补齐全部复用现有 PULL 通道。
+// ============================================================================
+
+// 流式分片（bot C→S 上行于 StreamPublishReq 内嵌；服务端重建后以 StreamNotify 转推目标用户）
+message StreamChunk {
+    // 流 ID，即收尾正式消息将使用的 messageId（服务端预分配下发）
+    int64 stream_id      = 1;
+    // 发送者 bot 用户 ID（服务端按认证会话覆写，body 携带值不可信）
+    int64 sender_id      = 2;
+    // 目标用户 ID
+    int64 recipient_id   = 3;
+    // 0 起始的分片序号（客户端校验乱序/丢片）
+    int32 seq_no         = 4;
+    // 增量文本（打字机内容）
+    string delta         = 5;
+    // 仅 finish=true 时携带：完整文本（服务端以此落库，与客户端最终展示强一致）
+    string full_text     = 6;
+    bool finish          = 7;
+    // 收尾原因：stop / length / cancelled / error
+    string finish_reason = 8;
+    // 服务端接收时刻（Unix 毫秒，服务端覆写，客户端首片时间戳取此值）
+    int64 created_at     = 9;
+    // 预留（如 model、tokens 统计）；服务端不转发该字段给客户端
+    map<string, string> ext = 10;
+}
+
+// C→S：bot 上报一条流式分片（finish=true 即收尾，触发服务端落库）
+message StreamPublishReq {
+    StreamChunk chunk = 1;
+}
+
+// S→C：bot 上行处理结果（逐片受理确认 / finish 落库结果）
+message StreamPublishResp {
+    // 响应码
+    int32 code         = 1;
+    // 响应消息
+    string message     = 2;
+    int64 stream_id    = 3;
+    // finish 落库成功时回填收件人信箱 seq
+    optional int64 seq = 4;
+    // 服务器时间
+    int64 server_time  = 5;
+}

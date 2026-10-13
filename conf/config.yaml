@@ -128,3 +128,15 @@ mail:
   # 找回密码验证码有效期（秒）与同账号发送冷却（秒）
   codeTtlSeconds: 600
   sendCooldownSeconds: 60
+
+# LLM 流式回复通道（docs/2026-09-03-llm-stream-message-design.md 方案 A）。
+# botUserIds 为空 = 通道关闭：C2C 不预下发 stream_id，上行分片一律拒绝
+stream:
+  # 允许上行流式分片的 bot 账号 im_user.id（逗号分隔）
+  botUserIds: ""
+  # 单分片 delta 最大字节数（UTF-8）
+  maxChunkBytes: 65536
+  # 单流累计正文字节数上限（含 finish 的 full_text），超出即整条流作废
+  maxStreamBytes: 262144
+  # 预期流登记有效期：bot 超时未上报 finish 后登记过期，流作废不落库
+  expectTtlMs: 600000

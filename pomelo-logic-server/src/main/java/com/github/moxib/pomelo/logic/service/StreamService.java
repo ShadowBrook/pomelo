@@ -1,0 +1,262 @@
+package com.github.moxib.pomelo.logic.service;
+
+import com.github.moxib.pomelo.common.ErrorCode;
+import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
+import com.github.moxib.pomelo.logic.infrastructure.MessageRepository;
+import com.github.moxib.pomelo.logic.infrastructure.StreamStateStore;
+import com.github.moxib.pomelo.logic.model.MessageRecord;
+import com.github.moxib.pomelo.logic.model.StreamExpectation;
+import com.github.moxib.pomelo.logic.model.requests.StreamPublishRequest;
+import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import com.github.moxib.pomelo.model.PushEnvelope;
+import com.github.moxib.pomelo.proto.stream.StreamProto;
+import com.github.moxib.pomelo.seqsvr.client.SeqClientService;
+import io.vertx.core.Future;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_STREAM_NOTIFY_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_STREAM_PUBLISH_RESP_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE;
+
+/**
+ * LLM 流式回复服务（docs/2026-09-03-llm-stream-message-design.md 方案 A）。
+ * <p>
+ * 分片是瞬态推送：不落库、不占收件人 seq、不做全量 ACK，逐片经 PushRouter
+ * 精确转推在线目标用户（离线直接丢弃，由收尾正式消息 + 离线 PULL 补齐）。
+ * finish 分片触发收尾：以预下发的 stream_id 为 messageId 取 seq 落一条完整
+ * 正式 C2C 消息，不再补推 C2C_NOTIFY（避免与已打出的分片内容重复）。
+ * <p>
+ * bot 合法性双重校验：上行账号必须在 {@code stream.botUserIds} 白名单，且
+ * stream_id 必须是 C2CService 投递消息给该 bot 时在 StreamStateStore 登记
+ * 过的预期流（绑定 bot 与目标用户，TTL 内有效；finish 落库后清理，过期未
+ * finish 即整条流作废不落库）。
+ */
+public class StreamService extends ServiceBase {
+
+  private static final Logger LOG = LoggerFactory.getLogger(StreamService.class);
+
+  private final PushRouter pushRouter;
+  private final MessageRepository messageRepo;
+  private final SeqClientService seqClient;
+  private final SnowflakeIdGenerator snowflake;
+  private final StreamStateStore stateStore;
+  private final StreamConfig config;
+
+  public StreamService(PushRouter pushRouter, MessageRepository messageRepo,
+                       SeqClientService seqClient, SnowflakeIdGenerator snowflake,
+                       StreamStateStore stateStore, StreamConfig config) {
+    this.pushRouter = pushRouter;
+    this.messageRepo = messageRepo;
+    this.seqClient = seqClient;
+    this.snowflake = snowflake;
+    this.stateStore = stateStore;
+    this.config = config;
+  }
+
+  /**
+   * C2C 投递目标为 bot 时预登记一条流：分配 stream_id（即收尾正式消息的
+   * messageId），经 C2CNotify ext 下发给 bot。未启用通道或目标非 bot 返回 0，
+   * 调用方按普通消息处理；登记失败降级为普通消息（放弃本次流式能力）。
+   */
+  public Future<Long> prepareStream(long userId, long botId) {
+    if (!config.enabled() || !config.isBot(botId)) {
+      return Future.succeededFuture(0L);
+    }
+    long streamId = snowflake.nextId();
+    return stateStore.register(streamId, botId, userId, config.expectTtlMs())
+      .map(v -> streamId)
+      .otherwise(e -> {
+        LOG.warn("流登记失败，本次投递降级为普通消息: botId={} userId={}", botId, userId, e);
+        return 0L;
+      });
+  }
+
+  public Future<ImMessage> process(ImMessage message) {
+    long startNanos = System.nanoTime();
+    AtomicReference<String> type = new AtomicReference<>("unknown");
+    return processInternal(message, type)
+      .onComplete(ar -> {
+        PomeloMetrics.histogramTimer("im.stream.publish.latency", "type", type.get())
+          .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
+        PomeloMetrics.counter("im.stream.publish.total", "type", type.get(),
+          "result", ar.succeeded() ? "ok" : "fail").increment();
+      });
+  }
+
+  private Future<ImMessage> processInternal(ImMessage message, AtomicReference<String> type) {
+    try {
+      StreamPublishRequest req = decode(message, StreamPublishRequest.class);
+      long botId = resolveBotId(message);
+      type.set(req.finish() ? "finish" : "delta");
+
+      if (botId == 0) {
+        return Future.succeededFuture(
+          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "缺少会话身份"));
+      }
+      if (!config.isBot(botId)) {
+        return Future.succeededFuture(
+          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "仅 bot 账号可发布流式分片"));
+      }
+      if (req.streamId() <= 0 || req.recipientId() <= 0) {
+        return Future.succeededFuture(
+          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "streamId 和 recipientId 必须为正"));
+      }
+      if (req.finish()) {
+        if (utf8Len(req.fullText()) > config.maxStreamBytes()) {
+          return Future.succeededFuture(
+            buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 超过流内容上限"));
+        }
+      } else if (utf8Len(req.delta()) > config.maxChunkBytes()) {
+        return Future.succeededFuture(
+          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "单分片超过大小上限"));
+      }
+
+      return stateStore.get(req.streamId())
+        .compose(expectation -> {
+          if (expectation == null) {
+            return Future.succeededFuture(
+              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+          }
+          if (expectation.botId() != botId) {
+            return Future.succeededFuture(
+              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "流归属与上行账号不符"));
+          }
+          if (expectation.recipientId() != req.recipientId()) {
+            return Future.succeededFuture(
+              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "目标用户与流登记不符"));
+          }
+          return req.finish()
+            ? finishStream(message, req, botId, type)
+            : pushDelta(message, req, botId, type);
+        })
+        .otherwise(e -> {
+          LOG.error("流式分片处理失败: streamId={} botId={}", req.streamId(), botId, e);
+          return buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "流式分片处理失败");
+        });
+    } catch (Exception e) {
+      LOG.error("StreamPublishReq 解码失败", e);
+      type.set("unknown");
+      return Future.succeededFuture(
+        buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "分片格式错误：" + e.getMessage()));
+    }
+  }
+
+  /** delta 分片：累计字数校验后按服务端身份重建转推（body 字段不可信，不回显 ext） */
+  private Future<ImMessage> pushDelta(ImMessage request, StreamPublishRequest req,
+                                      long botId, AtomicReference<String> type) {
+    return stateStore.addBytes(req.streamId(), utf8Len(req.delta()), config.expectTtlMs())
+      .compose(total -> {
+        if (total < 0) {
+          return Future.succeededFuture(
+            buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+        }
+        if (total > config.maxStreamBytes()) {
+          // 累计超限：整条流作废（登记清理，后续 finish 一并拒绝），防止异常 bot 无限推流
+          type.set("oversize");
+          return stateStore.clear(req.streamId())
+            .otherwise(v -> null)
+            .map(v -> buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE,
+              ErrorCode.BAD_REQUEST, "流累计内容超限，整条流已作废"));
+        }
+        byte[] body = StreamProto.StreamChunk.newBuilder()
+          .setStreamId(req.streamId())
+          .setSenderId(botId)
+          .setRecipientId(req.recipientId())
+          .setSeqNo(req.seqNo())
+          .setDelta(req.delta())
+          .setCreatedAt(System.currentTimeMillis())
+          .build()
+          .toByteArray();
+        pushRouter.push(new PushEnvelope(String.valueOf(req.recipientId()), CMD_STREAM_NOTIFY_VALUE, body));
+        LOG.debug("StreamNotify pushed: streamId={} seqNo={} recipientId={}",
+          req.streamId(), req.seqNo(), req.recipientId());
+        return Future.succeededFuture(buildResp(request, 0, "accepted", req.streamId(), null));
+      });
+  }
+
+  /**
+   * 收尾：以 stream_id 为 messageId 取收件人 seq 落一条正式 C2C 消息。
+   * 登记在落库成功后才清理——seq 取号或落库失败时 bot 可携带同一 stream_id 重试
+   * finish（saveIdempotent 按主键幂等，重试命中后查回原消息回填 seq）。
+   */
+  private Future<ImMessage> finishStream(ImMessage request, StreamPublishRequest req,
+                                         long botId, AtomicReference<String> type) {
+    long now = System.currentTimeMillis();
+    return seqClient.fetchNextSequence(req.recipientId())
+      .compose(seq -> {
+        MessageRecord record = MessageRecord.builder()
+          .id(req.streamId())
+          .senderId(botId)
+          .recipientId(req.recipientId())
+          .conversationId(MessageRecord.buildConversationId(botId, req.recipientId()))
+          .msgType(MSG_TYPE_TEXT_VALUE)
+          .content(req.fullText())
+          .seq(seq)
+          .status(0)
+          .createdAt(now)
+          // 幂等键取 stream_id：finish 重试（如同 C2C 客户端重试）查回同一条消息
+          .clientMsgId(req.streamId())
+          .build();
+        return messageRepo.saveIdempotent(record)
+          .compose(inserted -> {
+            if (inserted) {
+              LOG.info("流式收尾落库: streamId={} recipientId={} seq={} bytes={}",
+                req.streamId(), req.recipientId(), seq, utf8Len(req.fullText()));
+              return stateStore.clear(req.streamId()).otherwise(v -> null)
+                .map(v -> buildResp(request, 0, "success", req.streamId(), seq));
+            }
+            // finish 重试命中幂等：查回原消息返回原始 seq
+            return messageRepo.findBySenderAndClientMsgId(botId, req.streamId())
+              .compose(existing -> stateStore.clear(req.streamId()).otherwise(v -> null)
+                .map(v -> {
+                  if (existing == null) {
+                    LOG.warn("流式收尾幂等跳过但查回失败: streamId={}", req.streamId());
+                    return buildResp(request, 0, "success", req.streamId(), null);
+                  }
+                  return buildResp(request, 0, "success", req.streamId(), existing.getSeq());
+                }));
+          });
+      })
+      .otherwise(e -> {
+        LOG.error("流式收尾失败（登记保留，可重试 finish）: streamId={}", req.streamId(), e);
+        type.set("finish_fail");
+        return buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR,
+          "收尾落库失败，可重试 finish");
+      });
+  }
+
+  private ImMessage buildResp(ImMessage request, int code, String msg, long streamId, Long seq) {
+    StreamProto.StreamPublishResp.Builder builder = StreamProto.StreamPublishResp.newBuilder()
+      .setCode(code)
+      .setMessage(msg)
+      .setStreamId(streamId)
+      .setServerTime(System.currentTimeMillis());
+    if (seq != null) {
+      builder.setSeq(seq);
+    }
+    return buildResponse(request, CMD_STREAM_PUBLISH_RESP_VALUE, builder.build());
+  }
+
+  /** 发送者身份只取网关覆写的会话头（bot 上行时即 bot 的登录身份） */
+  private long resolveBotId(ImMessage message) {
+    String header = getUserIdFromHeaders(message);
+    if (header == null || header.isEmpty()) {
+      return 0;
+    }
+    try {
+      return Long.parseLong(header);
+    } catch (NumberFormatException e) {
+      return 0;
+    }
+  }
+
+  private static int utf8Len(String s) {
+    return s == null ? 0 : s.getBytes(StandardCharsets.UTF_8).length;
+  }
+}

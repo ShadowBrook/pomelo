@@ -19,6 +19,16 @@ public interface MessageRepository {
   Future<Boolean> save(MessageRecord record);
 
   /**
+   * 幂等保存（流式收尾专用）：finish 重试会携带同一 stream_id（即消息主键），
+   * 与 {@link #save} 按 (sender_id, client_msg_id) 幂等不同，这里任意唯一约束
+   * （主键或幂等键）冲突都视为重复插入跳过。测试 stub 可沿用 save 行为；
+   * 真实实现必须覆盖以获得正确的冲突语义。
+   */
+  default Future<Boolean> saveIdempotent(MessageRecord record) {
+    return save(record);
+  }
+
+  /**
    * 批量更新消息状态，ACK 场景使用。
    * 仅允许收件人操作自己的消息（WHERE recipient_id），使用 WHERE status < newStatus 防止降级。
    */

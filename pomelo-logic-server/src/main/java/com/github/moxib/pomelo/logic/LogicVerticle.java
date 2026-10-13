@@ -10,6 +10,7 @@ import com.github.moxib.pomelo.logic.infrastructure.PgMessageRepository;
 import com.github.moxib.pomelo.logic.infrastructure.PgPoolFactory;
 import com.github.moxib.pomelo.logic.infrastructure.RedisCallStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
+import com.github.moxib.pomelo.logic.infrastructure.RedisStreamStateStore;
 import com.github.moxib.pomelo.logic.service.*;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;
@@ -41,6 +42,7 @@ public class LogicVerticle extends VerticleBase {
   private UploadService uploadService;
   private ProfileService profileService;
   private CallService callService;
+  private StreamService streamService;
 
   private final SnowflakeIdGenerator snowflake;
 
@@ -61,7 +63,6 @@ public class LogicVerticle extends VerticleBase {
         var mediaUrlSigner = new MinioMediaUrlSigner(presigner);
         uploadService = new UploadService(presigner);
 
-        c2cService = new C2CService(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner);
         ackService = new AckService(pushRouter, messageRepo);
         authService = new AuthService(vertx);
         pullService = new PullService(messageRepo, mediaUrlSigner);
@@ -73,6 +74,11 @@ public class LogicVerticle extends VerticleBase {
         groupPullService = new GroupPullService(groupRepo, messageRepo, mediaUrlSigner);
         groupAckService = new GroupAckService(groupRepo, messageRepo);
         profileService = new ProfileService(vertx, mediaUrlSigner);
+
+        // LLM 流式回复：bot 白名单为空时通道自动关闭（C2C 不下发 stream_id，上行一律拒绝）
+        streamService = new StreamService(pushRouter, messageRepo, seqClient, snowflake,
+          new RedisStreamStateStore(RedisFactory.get(vertx)), StreamConfig.fromConfig());
+        c2cService = new C2CService(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner, streamService);
 
         // 音视频通话：token 签发 + 房间管理 + Redis 态 + 记录落库
         var livekitTokens = new LiveKitTokenService();
@@ -95,6 +101,7 @@ public class LogicVerticle extends VerticleBase {
         bus.consumer("logic.gack",    (Message<Buffer> msg) -> dispatch(msg, groupAckService::process));
         bus.consumer("logic.friend",  (Message<Buffer> msg) -> dispatch(msg, friendService::process));
         bus.consumer("logic.call",    (Message<Buffer> msg) -> dispatch(msg, callService::process));
+        bus.consumer("logic.stream",  (Message<Buffer> msg) -> dispatch(msg, streamService::process));
 
         LOG.info("LogicVerticle 已启动，所有 EventBus consumer 注册完成");
         return Future.succeededFuture();

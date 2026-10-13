@@ -32,14 +32,22 @@ public class C2CService extends ServiceBase {
   private final SeqClientService seqClient;
   private final SnowflakeIdGenerator snowflake;
   private final MediaUrlSigner mediaUrlSigner;
+  // 流式回复协作方；null 表示本部署未装配流式通道（所有消息走普通路径）
+  private final StreamService streamService;
 
   public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
                     SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner) {
+    this(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner, null);
+  }
+
+  public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
+                    SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner, StreamService streamService) {
     this.pushRouter = pushRouter;
     this.messageRepo = messageRepo;
     this.seqClient = seqClient;
     this.snowflake = snowflake;
     this.mediaUrlSigner = mediaUrlSigner;
+    this.streamService = streamService;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -109,58 +117,64 @@ public class C2CService extends ServiceBase {
 
   private Future<C2CRespResult> doSendInternal(C2CReqContext ctx) {
     long snowflakeId = snowflake.nextId();
-    return seqClient.fetchNextSequence(ctx.getRecipientId())
-      .compose(seq -> {
-        long now = System.currentTimeMillis();
-        String convId = MessageRecord.buildConversationId(ctx.getSenderId(), ctx.getRecipientId());
-        MessageRecord record = MessageRecord.builder()
-          .id(snowflakeId)
-          .senderId(ctx.getSenderId())
-          .recipientId(ctx.getRecipientId())
-          .conversationId(convId)
-          .msgType(ctx.getMsgType())
-          .content(ctx.getContent())
-          .seq(seq)
-          .status(0)
-          .createdAt(now)
-          .clientMsgId(ctx.getMessageId())
-          .build();
+    // 收件人是 bot 时预登记一条流（分配 stream_id 并写入预期表），登记必须先于
+    // notify 推送完成——bot 可能在收到 C2CNotify 后立刻上行分片
+    Future<Long> streamIdFuture = streamService != null
+      ? streamService.prepareStream(ctx.getSenderId(), ctx.getRecipientId())
+      : Future.succeededFuture(0L);
+    return streamIdFuture.compose(streamId ->
+      seqClient.fetchNextSequence(ctx.getRecipientId())
+        .compose(seq -> {
+          long now = System.currentTimeMillis();
+          String convId = MessageRecord.buildConversationId(ctx.getSenderId(), ctx.getRecipientId());
+          MessageRecord record = MessageRecord.builder()
+            .id(snowflakeId)
+            .senderId(ctx.getSenderId())
+            .recipientId(ctx.getRecipientId())
+            .conversationId(convId)
+            .msgType(ctx.getMsgType())
+            .content(ctx.getContent())
+            .seq(seq)
+            .status(0)
+            .createdAt(now)
+            .clientMsgId(ctx.getMessageId())
+            .build();
 
-        return messageRepo.save(record)
-          .compose(inserted -> {
-            if (inserted) {
-              publishC2CNotify(record, ctx.getSenderUserName(), ctx.getSenderNickname());
-              return Future.succeededFuture(C2CRespResult.builder()
-                .code(0).message("success")
-                .messageId(snowflakeId)
-                .seq(seq).serverTime(now)
-                .build());
-            }
-            // 幂等唯一键 (sender_id, client_msg_id) 冲突：客户端重试。
-            // 唯一约束保证原子——并发重试也只落一行，此处查回原消息返回
-            return messageRepo.findBySenderAndClientMsgId(ctx.getSenderId(), ctx.getMessageId())
-              .map(existing -> {
-                if (existing == null) {
+          return messageRepo.save(record)
+            .compose(inserted -> {
+              if (inserted) {
+                publishC2CNotify(record, ctx.getSenderUserName(), ctx.getSenderNickname(), streamId);
+                return Future.succeededFuture(C2CRespResult.builder()
+                  .code(0).message("success")
+                  .messageId(snowflakeId)
+                  .seq(seq).serverTime(now)
+                  .build());
+              }
+              // 幂等唯一键 (sender_id, client_msg_id) 冲突：客户端重试。
+              // 唯一约束保证原子——并发重试也只落一行，此处查回原消息返回
+              return messageRepo.findBySenderAndClientMsgId(ctx.getSenderId(), ctx.getMessageId())
+                .map(existing -> {
+                  if (existing == null) {
+                    return C2CRespResult.builder()
+                      .code(0).message("success")
+                      .messageId(snowflakeId)
+                      .seq(seq).serverTime(now)
+                      .build();
+                  }
+                  LOG.info("C2C 重试命中幂等: senderId={} clientMsgId={} existingId={}",
+                    ctx.getSenderId(), ctx.getMessageId(), existing.getId());
                   return C2CRespResult.builder()
                     .code(0).message("success")
-                    .messageId(snowflakeId)
-                    .seq(seq).serverTime(now)
+                    .messageId(existing.getId())
+                    .seq(existing.getSeq()).serverTime(existing.getCreatedAt())
                     .build();
-                }
-                LOG.info("C2C 重试命中幂等: senderId={} clientMsgId={} existingId={}",
-                  ctx.getSenderId(), ctx.getMessageId(), existing.getId());
-                return C2CRespResult.builder()
-                  .code(0).message("success")
-                  .messageId(existing.getId())
-                  .seq(existing.getSeq()).serverTime(existing.getCreatedAt())
-                  .build();
-              });
-          });
-      });
+                });
+            });
+        }));
   }
 
-  private void publishC2CNotify(MessageRecord record, String senderUserName, String senderNickname) {
-    byte[] body = buildC2CNotifyBody(record, senderUserName, senderNickname);
+  private void publishC2CNotify(MessageRecord record, String senderUserName, String senderNickname, long streamId) {
+    byte[] body = buildC2CNotifyBody(record, senderUserName, senderNickname, streamId);
     // 多端同步：收件人 + 发送者的全部在线端型各投一份。发送者发起端会同时收到
     // C2C_RESP 与本回推，客户端按 clientMsgId 与乐观气泡合并，不会出现重复气泡
     pushRouter.push(new PushEnvelope(String.valueOf(record.getRecipientId()), CMD_C2C_NOTIFY_VALUE, body));
@@ -169,7 +183,7 @@ public class C2CService extends ServiceBase {
       record.getRecipientId(), record.getSenderId(), record.getId(), record.getSeq());
   }
 
-  private byte[] buildC2CNotifyBody(MessageRecord record, String senderUserName, String senderNickname) {
+  private byte[] buildC2CNotifyBody(MessageRecord record, String senderUserName, String senderNickname, long streamId) {
     String signedContent = mediaUrlSigner.signContent(record.getMsgType(), record.getContent());
     CommonProto.MessageContent.Builder msgContentBuilder = CommonProto.MessageContent.newBuilder()
       .setMsgTypeValue(record.getMsgType())
@@ -180,6 +194,10 @@ public class C2CService extends ServiceBase {
     }
     if (senderNickname != null && !senderNickname.isEmpty()) {
       msgContentBuilder.putExt("senderNickname", senderNickname);
+    }
+    if (streamId != 0) {
+      // 收件人是 bot：下发流式回复用的 stream_id（即收尾正式消息的 messageId）
+      msgContentBuilder.putExt("stream_id", Long.toString(streamId));
     }
     ChatProto.C2CNotify notify = ChatProto.C2CNotify.newBuilder()
       .setSenderId(record.getSenderId())

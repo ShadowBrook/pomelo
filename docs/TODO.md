@@ -57,7 +57,9 @@
 
 - [ ] `2026-08-20-scale-readiness-plan.md`：整体尚未实施
 - [ ] `2026-09-17-seqsvr-optimization-plan.md`：仅第一档可观测性已实施，其余待排期
-- [ ] `2026-09-03-llm-stream-message-design.md`：草案待评审
+- [ ] `2026-09-03-llm-stream-message-design.md`：阶段一服务端通路已实施（feat/llm-stream，
+      2026-10-13，详见文档「实施记录」）；待办：阶段二 pomelo-web 前端（SDK 分支 + 流式气泡 +
+      打字机 UI）、阶段三 mock bot 端到端联调、群聊（C2G）延伸
 - [ ] `2026-09-08-reply-and-forward-message-design.md`：更新文档状态（核心链路已实施；
       设计中「reply_json 列 + 服务端反查覆盖」未落库，当前引用快照由客户端构建、服务端原样存储）
 - [ ] `AGENTS.md` 设计文档列表更新（引用/转发已实施；补头像/签名功能说明）

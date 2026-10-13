@@ -33,6 +33,13 @@ public class PgMessageRepository implements MessageRepository {
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (sender_id, client_msg_id) DO NOTHING
     """;
 
+  // 流式收尾幂等：finish 重试携带同一 stream_id（消息主键）与 client_msg_id，
+  // 不指定冲突目标，任一唯一约束冲突都 DO NOTHING（rowCount=0 时调用方查回原消息）
+  private static final String SAVE_IDEMPOTENT_SQL = """
+    INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
+    """;
+
   private static final String BATCH_UPDATE_STATUS_SQL = """
     UPDATE im_message_c2c SET status = $1 WHERE id = ANY($2) AND recipient_id = $3 AND status < $1
     """;
@@ -100,6 +107,32 @@ public class PgMessageRepository implements MessageRepository {
         return inserted;
       })
       .onFailure(e -> LOG.error("C2C 消息持久化失败 id={}: {}", record.getId(), e.getMessage()));
+  }
+
+  @Override
+  public Future<Boolean> saveIdempotent(MessageRecord record) {
+    return pool.preparedQuery(SAVE_IDEMPOTENT_SQL)
+      .execute(Tuple.of(
+        record.getId(),
+        record.getSenderId(),
+        record.getRecipientId(),
+        record.getConversationId(),
+        record.getMsgType(),
+        record.getContent(),
+        record.getSeq(),
+        record.getStatus(),
+        record.getCreatedAt(),
+        record.getClientMsgId()))
+      .map(r -> {
+        boolean inserted = r.rowCount() > 0;
+        if (inserted) {
+          LOG.debug("C2C 消息幂等持久化: id={} seq={}", record.getId(), record.getSeq());
+        } else {
+          LOG.debug("C2C 消息幂等跳过（唯一约束冲突）: id={}", record.getId());
+        }
+        return inserted;
+      })
+      .onFailure(e -> LOG.error("C2C 消息幂等持久化失败 id={}: {}", record.getId(), e.getMessage()));
   }
 
   @Override
