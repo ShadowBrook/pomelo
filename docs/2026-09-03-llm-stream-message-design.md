@@ -267,8 +267,13 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 （2026-10-29 实施，pomelo-web `feat/llm-stream` 0a5feda，与草案的差异见文末「实施记录」阶段二节）
 
 ### 阶段三：bot 端 + 联调（P0→P1）
-- [ ] 一个 mock LLM bot（用现有 C2C 收用户消息，把文本按 chunk 上报）
+- [x] 一个 mock LLM bot（用现有 C2C 收用户消息，把文本按 chunk 上报）
+      ——pomelo-ai 模块 `provider=echo`（635f0c3）：TCP 网关接入（AUTH/心跳/重连/
+      离线水位）+ StreamSession 合批上行 + finish 收尾；传输用 TCP 而非草案的 WS
+      （bot 是服务端进程，与 benchmark 同路子；帧格式相同）。DeepSeekClient（PR2）
+      与多轮记忆随后接入
 - [ ] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
+      （需起服务端 + 注册 bot 账号 + `stream.botUserIds` 白名单后联调）
 - [ ] 断连/重连、离线补拉、历史一致性场景验证
 
 ## 九、开放问题
