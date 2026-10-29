@@ -6,7 +6,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 
 /**
  * 假流式 LLM（PR1 端到端验收用）：先吐一小段「思考」分片（驱动思考折叠区），
@@ -58,8 +60,8 @@ public final class EchoLlmClient implements LlmClient {
     });
   }
 
-  private static java.util.List<String> split(String text, int size) {
-    java.util.List<String> parts = new java.util.ArrayList<>();
+  private static List<String> split(String text, int size) {
+    List<String> parts = new ArrayList<>();
     for (int i = 0; i < text.length(); i += size) {
       parts.add(text.substring(i, Math.min(text.length(), i + size)));
     }

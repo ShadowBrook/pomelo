@@ -3,8 +3,10 @@ package com.github.moxib.pomelo.ai.gateway;
 import com.github.moxib.pomelo.ai.AiBotConfig;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.proto.auth.AuthProto;
+import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.heartbeat.HeartbeatProto;
 import com.github.moxib.pomelo.proto.pull.PullProto;
+import com.google.protobuf.Message;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
@@ -26,6 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_AUTH_REQ_VALUE;
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PING_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PONG_VALUE;
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PULL_REQ_VALUE;
 
 /**
@@ -110,7 +113,7 @@ public final class GatewayClient {
   }
 
   /** 业务请求（RESP 按 messageId 关联回来）；未连接/未认证时直接失败 */
-  public Future<ImMessage> request(int cmd, com.google.protobuf.Message body, Map<String, String> headers) {
+  public Future<ImMessage> request(int cmd, Message body, Map<String, String> headers) {
     NetSocket s = socket;
     if (!stopped.get() && s != null) {
       String messageId = "ai-" + UUID.randomUUID();
@@ -211,7 +214,7 @@ public final class GatewayClient {
         return;
       }
     }
-    if (msg.getCmd() == com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PONG_VALUE) {
+    if (msg.getCmd() == CMD_PONG_VALUE) {
       lastPongAt = System.currentTimeMillis();
       return;
     }
@@ -288,7 +291,7 @@ public final class GatewayClient {
         if (pull.getCode() != 0) {
           return Future.failedFuture("离线补拉失败: " + pull.getMessage());
         }
-        for (com.github.moxib.pomelo.proto.common.CommonProto.MessageContent m : pull.getMessagesList()) {
+        for (CommonProto.MessageContent m : pull.getMessagesList()) {
           String seq = m.getExtMap().get("seq");
           if (seq != null) {
             lastSeq.accumulateAndGet(Long.parseLong(seq), Math::max);
