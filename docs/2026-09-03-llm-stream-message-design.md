@@ -338,3 +338,41 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 
 打字机节奏：前端零节流（草案开放问题 4 按 LLM 原始 token 节奏推的推荐项），
 mock bot（阶段三）按 100~200ms/片合批即可。
+
+## 十二、协议扩展（2026-10-29，思考内容与 markdown 正文）
+
+为 LLM 思考链与 markdown 正文铺通路，`StreamChunk` 新增两个字段
+（pomelo `9489be8` + pomelo-web `e3ed283`；安卓按「暂缓」决策不跟进）：
+
+| 字段 | 取值 | 语义 |
+|------|------|------|
+| `kind` (enum ContentKind) | 0=ANSWER / 1=REASONING | 本片 delta 属于正文还是思考过程。proto3 缺省 0=正文：旧 bot 不设值行为不变。思考片同样瞬态转推、计入同一限流口径；seq_no 全流单调，思考/正文穿插共用一条序列，客户端去重逻辑不变 |
+| `msg_type` (int32) | common.MsgType（1=TEXT / 10=MARKDOWN） | 正文格式，一条流一个值、随分片透传；收尾按它落库（白名单 {TEXT, MARKDOWN} 外回退 TEXT，防误传媒体类型）。0 视为 TEXT（proto3 缺省）。`common.proto` MsgType 新增 `MSG_TYPE_MARKDOWN = 10`，不认识的端按纯文本降级 |
+
+决策记录：
+
+1. **格式/种类是协议属性，不做内容嗅探**。启发式 markdown 检测误判率高且不稳定
+   （`#注释`、`*乘号`、省略号列表都会触发）；`<think>` 文本内标记要维护跨分片
+   状态机且不适用无标签模型（o 系列）。bot 侧从 LLM API 逐 token 拿到的来源
+   字段（DeepSeek `reasoning_content`、Claude `thinking_delta`、Gemini
+   `thought=true`）天然就是权威标注，搬运时声明即可。
+2. **思考内容不落库**。`full_text` 只含正文，正式消息无思考区；前端瞬态
+   reasoning 在升级时清除，与 pull 回来的正式消息一致。留痕（ext 持久化）留待二期。
+   纯思考流（`full_text` 为空）finish 被服务端拒绝（BAD_REQUEST），不落空消息。
+3. **bot 通道整体 markdown 化，纯文本无损兼容**。渲染管线对 MARKDOWN 走
+   react-markdown + remark-gfm + remark-breaks（聊天单换行 = `<br>`）；
+   纯文本是 markdown 子集，配置 breaks 后渲染几乎无损，因此 bot 一律声明
+   MARKDOWN 即可，前端不做格式判断。用户自己发的消息保持 TEXT 纯文本渲染。
+   安全上不挂 rehype-raw，raw HTML 一律转义。
+4. **markdown 流式渲染 = 整段重解析**。逐片增量解析不可行（块级语法）；流式期间
+   对临时副本补闭合 ``` 围栏 + 追加不可见哨兵光标（渲染树替换为闪烁 span），
+   不污染 store 原文；中间态允许不完美，收尾全文落地即收敛。
+5. **思考折叠区兼作 typing 指示**。reasoning 阶段可能数十秒无正文分片，
+   「思考中…」折叠区（首片正文到达后收起为「已思考 N 秒」）即设计草案
+   开放问题 2 的落点。
+
+服务端落点：`StreamPublishRequest` DTO +`kind`/`msgType`、`StreamService`
+pushDelta 重建透传、finishStream 按 msg_type 落库 + 空 full_text 拒绝；
+前端落点：`MarkdownBody`/`ThinkingBlock` 组件、store kind 分流、测试 +8
+（服务端 +3 / 前端 +5）。mock bot（阶段三）上行时按模型来源字段填 `kind`、
+按输出格式声明 `msg_type`。
