@@ -62,4 +62,10 @@
       </plugin>
     </plugins>
   </build>
+  <!--
+    运行：./mvnw exec:java -pl pomelo-ai
+    前提：pomelo-common 需先装进本地仓库（exec:java 只解析当前模块依赖，
+    不会触发 reactor 上游构建）：./mvnw install -pl pomelo-common -DskipTests
+    配置：conf/config.yaml 的 ai: 段（工作目录需能读到该文件），或 POMELO_AI_* 环境变量覆盖。
+  -->
 </project>

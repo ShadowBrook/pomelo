@@ -4,6 +4,7 @@ import com.github.moxib.pomelo.ai.bot.NotifyHandler;
 import com.github.moxib.pomelo.ai.gateway.GatewayClient;
 import com.github.moxib.pomelo.ai.llm.EchoLlmClient;
 import com.github.moxib.pomelo.ai.llm.LlmClient;
+import com.github.moxib.pomelo.config.ConfigHolder;
 import io.vertx.core.Vertx;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,14 +28,29 @@ public final class AiBotMain {
   }
 
   public static void main(String[] args) {
-    AiBotConfig config = AiBotConfig.fromEnv();
-    config.validate();
-    assemble(config);
-    LOG.info("pomelo-ai 启动中（provider={}），Ctrl+C 退出", config.provider());
+    Vertx vertx = Vertx.vertx();
+    ConfigHolder.load(vertx)
+      .onFailure(e -> {
+        LOG.error("配置加载失败: {}", e.getMessage(), e);
+        System.exit(1);
+      })
+      .onSuccess(v -> {
+        try {
+          AiBotConfig config = AiBotConfig.fromConfigHolder();
+          config.validate();
+          assemble(vertx, config);
+          LOG.info("pomelo-ai 启动中（provider={}），Ctrl+C 退出", config.provider());
+        } catch (Throwable e) {
+          // 必须捕获 Throwable 并显式退出：onSuccess 回调里抛出只进 Future（无人观察即静默），
+          // 而 Vert.x 事件循环是非守护线程——异常被吞后进程既不启动也不退出（挂死）。
+          // Error（如类路径缺 pomelo-common 新类）同样要走到这里。
+          LOG.error("pomelo-ai 启动失败: {}", e.toString(), e);
+          System.exit(1);
+        }
+      });
   }
 
-  static Vertx assemble(AiBotConfig config) {
-    Vertx vertx = Vertx.vertx();
+  static Vertx assemble(Vertx vertx, AiBotConfig config) {
     LlmClient llm = createLlm(vertx, config);
     GatewayClient gateway = new GatewayClient(vertx, config);
     NotifyHandler handler = new NotifyHandler(vertx, config, llm,
