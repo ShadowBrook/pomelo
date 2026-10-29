@@ -41,15 +41,23 @@ public final class NotifyHandler {
   // selfId 与分片上行都延迟注入：登录前 selfId 未知，也便于测试替换
   private final LongSupplier selfId;
   private final StreamSession.ChunkSender chunkSender;
+  private final ChatMemory memory;
   private final Map<Long, StreamSession> sessions = new ConcurrentHashMap<>();
 
   public NotifyHandler(Vertx vertx, AiBotConfig config, LlmClient llm,
                        LongSupplier selfId, StreamSession.ChunkSender chunkSender) {
+    this(vertx, config, llm, selfId, chunkSender, new ChatMemory(config.historyTurns()));
+  }
+
+  public NotifyHandler(Vertx vertx, AiBotConfig config, LlmClient llm,
+                       LongSupplier selfId, StreamSession.ChunkSender chunkSender,
+                       ChatMemory memory) {
     this.vertx = vertx;
     this.config = config;
     this.llm = llm;
     this.selfId = selfId;
     this.chunkSender = chunkSender;
+    this.memory = memory;
   }
 
   /** 生产接线：分片经 GatewayClient 上行并解出 StreamPublishResp（测试不走这里） */
@@ -108,15 +116,22 @@ public final class NotifyHandler {
     StreamSession session = new StreamSession(vertx, streamId, myId, notify.getSenderId(),
       REPLY_MSG_TYPE, config.batchIntervalMs(), chunkSender, () -> sessions.remove(streamId));
     sessions.put(streamId, session);
-    llm.stream(userText, new LlmClient.Listener() {
+    long userId = notify.getSenderId();
+    StringBuilder answer = new StringBuilder();
+    llm.stream(memory.history(userId), userText, new LlmClient.Listener() {
       @Override
       public void onDelta(StreamProto.ContentKind kind, String text) {
+        if (kind == StreamProto.ContentKind.CONTENT_KIND_ANSWER) {
+          answer.append(text);
+        }
         session.onDelta(kind.getNumber(), text);
       }
 
       @Override
       public void onFinished() {
         session.finish();
+        // 只有正常完成的回复才写入上下文（中断/出错的半截答案会污染后续对话）
+        memory.record(userId, userText, answer.toString());
       }
 
       @Override

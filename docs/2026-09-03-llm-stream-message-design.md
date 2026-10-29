@@ -278,10 +278,17 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
       通义等），`anthropic`＝Messages `/messages` + x-api-key（Claude）；
       换供应商只改 `ai.baseUrl` / `ai.model` / `ai.apiKey`。流式解析统一走
       SSE 行切分（字节级，跨 chunk 不坏中文）→ 协议解析器（`reasoning_content`/
-      `reasoning`→思考，`text_delta`/`thinking_delta`→正文/思考）。剩多轮记忆待接
-- [ ] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
-      （需起服务端 + 注册 bot 账号 + `stream.botUserIds` 白名单后联调）
-- [ ] 断连/重连、离线补拉、历史一致性场景验证
+      `reasoning`→思考，`text_delta`/`thinking_delta`→正文/思考）。多轮记忆：进程内每用户最近
+      `ai.historyTurns` 轮（默认 6，0 关闭），仅正常完成的回复入档（中断/出错的
+      半截答案不污染上下文）。容器形态：`pomelo-ai` 已纳入 docker-compose
+      （`scripts/ai-bootstrap.sh` 一键注册 bot + 写 `conf/ai.env` + 白名单 + 重建）
+- [x] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
+      ——2026-10-29 本地 compose 栈验证通过（`POMELO_STACK_SMOKE=1` +
+      `StackSmokeIT`：临时用户注册→网关认证→C2C 给 bot→收到思考/正文分片且
+      seq_no 严格递增；DB 断言收尾落库 msg_type=10(MARKDOWN)、seq 有效）；
+      pomelo-web 侧打字机/思考折叠区此前已单测覆盖，浏览器实机联调待做
+- [ ] 断连/重连、离线补拉、历史一致性场景验证（bot 心跳重连已实测；
+      离线补拉当前只推进水位不补答，待定策略）
 
 ## 九、开放问题
 

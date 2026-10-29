@@ -60,6 +60,34 @@
           <mainClass>com.github.moxib.pomelo.ai.AiBotMain</mainClass>
         </configuration>
       </plugin>
+      <!-- 容器镜像：与 gateway/logic 同路子（Jib 直出，无 Dockerfile），
+           conf/ 打进 /app/conf（ai: 段 + 其余默认值），部署差异全走 POMELO_AI_* env -->
+      <plugin>
+        <groupId>com.google.cloud.tools</groupId>
+        <artifactId>jib-maven-plugin</artifactId>
+        <configuration>
+          <to>
+            <image>pomelo/ai</image>
+          </to>
+          <container>
+            <user>1000:1000</user>
+            <mainClass>com.github.moxib.pomelo.ai.AiBotMain</mainClass>
+            <entrypoint>sh,-c,exec java $JAVA_OPTS -cp @/app/jib-classpath-file com.github.moxib.pomelo.ai.AiBotMain</entrypoint>
+            <environment>
+              <JAVA_OPTS>-Xms128m -Xmx256m</JAVA_OPTS>
+            </environment>
+            <workingDirectory>/app</workingDirectory>
+          </container>
+          <extraDirectories>
+            <paths>
+              <path>
+                <from>${maven.multiModuleProjectDirectory}/conf</from>
+                <into>/app/conf</into>
+              </path>
+            </paths>
+          </extraDirectories>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
   <!--

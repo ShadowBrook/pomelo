@@ -194,3 +194,5 @@ conf/livekit.env
 conf/mail.env
 # compose 部署环境变量（服务器域名、Grafana 凭据等；模板是 .env.demo.example）
 .env
+# LLM bot 账号与模型凭据（scripts/ai-bootstrap.sh 生成，模板见 conf/ai.env.example）
+conf/ai.env

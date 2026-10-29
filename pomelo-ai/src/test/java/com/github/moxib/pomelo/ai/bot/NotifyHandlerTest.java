@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.ai.bot;
 
 import com.github.moxib.pomelo.ai.AiBotConfig;
 import com.github.moxib.pomelo.ai.llm.LlmClient;
+import com.github.moxib.pomelo.ai.llm.LlmMessage;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.proto.chat.ChatProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -43,7 +45,7 @@ class NotifyHandlerTest {
     final CountDownLatch called = new CountDownLatch(1);
 
     @Override
-    public void stream(String userText, Listener listener) {
+    public void stream(List<LlmMessage> history, String userText, Listener listener) {
       lastText.set(userText);
       called.countDown();
     }
@@ -94,7 +96,7 @@ class NotifyHandlerTest {
       "http://127.0.0.1:8888", "127.0.0.1", 9000, false,
       "bot", "pass", "echo",
       "https://api.deepseek.com", "", "deepseek-chat",
-      "", 2048, "2023-06-01", 40, 8);
+      "", 2048, "2023-06-01", 40, 8, 6, false, false);
     return new NotifyHandler(vertx, config, llm,
       () -> BOT_ID,
       chunk -> Future.succeededFuture(StreamProto.StreamPublishResp.newBuilder().setCode(0).build()));

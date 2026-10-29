@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -114,7 +115,7 @@ class ChatClientTest {
       vertx, baseUrl(), "sk-test", "deepseek-chat", "系统提示");
     Collector c = new Collector();
 
-    client.stream("提问", c);
+    client.stream(List.of(), "提问", c);
     assertTrue(c.await(), "应在超时前到达终态");
     client.close();
 
@@ -146,7 +147,7 @@ class ChatClientTest {
       vertx, baseUrl(), "sk-ant", "claude-sonnet-4-5", "系统提示", 1024, "2023-06-01");
     Collector c = new Collector();
 
-    client.stream("提问", c);
+    client.stream(List.of(), "提问", c);
     assertTrue(c.await(), "应在超时前到达终态");
     client.close();
 
@@ -172,7 +173,7 @@ class ChatClientTest {
       vertx, baseUrl(), "sk-test", "m", "");
     Collector c = new Collector();
 
-    client.stream("提问", c);
+    client.stream(List.of(), "提问", c);
     assertTrue(c.await(), "错误也应终态");
     client.close();
 
@@ -191,7 +192,7 @@ class ChatClientTest {
       vertx, baseUrl(), "sk-test", "m", "");
     Collector c = new Collector();
 
-    client.stream("提问", c);
+    client.stream(List.of(), "提问", c);
     assertTrue(c.await(), "错误也应终态");
     client.close();
 

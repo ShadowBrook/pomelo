@@ -4,6 +4,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -24,10 +25,13 @@ public final class OpenAiCompatibleClient extends AbstractSseChatClient {
   }
 
   @Override
-  protected JsonObject requestBody(String userText) {
+  protected JsonObject requestBody(List<LlmMessage> history, String userText) {
     JsonArray messages = new JsonArray();
     if (systemPrompt != null && !systemPrompt.isEmpty()) {
       messages.add(new JsonObject().put("role", "system").put("content", systemPrompt));
+    }
+    for (LlmMessage m : history) {
+      messages.add(new JsonObject().put("role", m.role()).put("content", m.content()));
     }
     messages.add(new JsonObject().put("role", "user").put("content", userText));
     return new JsonObject()

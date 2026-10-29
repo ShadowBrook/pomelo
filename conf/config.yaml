@@ -170,9 +170,14 @@ ai:
   apiBaseUrl: "http://127.0.0.1:8888"
   gatewayHost: "127.0.0.1"
   gatewayPort: 9000
-  # 公网 tcps 接入（Caddy layer4 SNI 终结）时开启
+  # TLS 接入：网关 tcps（公网 Caddy layer4）与 API https 均为自签证书时，
+  # apiTrustAll 一并放行主机名校验（容器内 compose 形态默认开启）
   gatewayTls: false
+  apiTrustAll: false
+  gatewayTrustAll: false
   systemPrompt: "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"
   # 分片合批窗口（ms）：LLM token 太细，攒一批再上行
   batchIntervalMs: 150
   maxConcurrentStreams: 8
+  # 每个用户保留的多轮上下文轮数（一轮＝一问一答；0=关闭记忆）
+  historyTurns: 6

@@ -49,7 +49,7 @@ class EchoLlmClientTest {
     AtomicInteger finished = new AtomicInteger();
     CountDownLatch done = new CountDownLatch(1);
 
-    llm.stream("你好世界", new LlmClient.Listener() {
+    llm.stream(List.of(), "你好世界", new LlmClient.Listener() {
       @Override
       public void onDelta(StreamProto.ContentKind kind, String text) {
         if (kind == StreamProto.ContentKind.CONTENT_KIND_REASONING) {

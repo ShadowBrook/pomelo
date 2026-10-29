@@ -59,8 +59,10 @@
 - [ ] `2026-09-03-llm-stream-message-design.md`：阶段一服务端通路（feat/llm-stream，2026-10-13）、
       阶段二 pomelo-web 前端（pomelo-web `feat/llm-stream` 0a5feda，2026-10-29）与阶段三 bot 进程
       （pomelo-ai：网关接入 + echo mock 流式 635f0c3；OpenAI 兼容 / Anthropic 双协议
-      接入，供应商无关）均已实施，详见文档「实施记录」；待办：端到端联调（起栈 + bot
-      账号 + 白名单）、多轮记忆、群聊（C2G）延伸
+      接入，供应商无关，含多轮记忆；已纳入 docker-compose，`scripts/ai-bootstrap.sh`
+      一键起 bot）均已实施，端到端已在本地栈验证（StackSmokeIT），详见文档「实施记录」；
+      待办：真实模型联调（填 conf/ai.env 的 openai/anthropic 凭据）、浏览器实机验证、
+      群聊（C2G）延伸
 - [ ] `2026-09-08-reply-and-forward-message-design.md`：更新文档状态（核心链路已实施；
       设计中「reply_json 列 + 服务端反查覆盖」未落库，当前引用快照由客户端构建、服务端原样存储）
 - [ ] `AGENTS.md` 设计文档列表更新（引用/转发已实施；补头像/签名功能说明）

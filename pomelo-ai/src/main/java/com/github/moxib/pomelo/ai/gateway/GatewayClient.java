@@ -72,8 +72,13 @@ public final class GatewayClient {
   public GatewayClient(Vertx vertx, AiBotConfig config) {
     this.vertx = vertx;
     this.config = config;
+    // 容器内 pomelo API 是自签 TLS（POMELO_TLS_ENABLED=true）：需显式 apiTrustAll，
+    // 同时关掉主机名校验，否则会被 "Missing hostname verification algorithm" 拒掉
+    boolean ssl = config.apiBaseUrl().startsWith("https");
     this.http = WebClient.create(vertx, new WebClientOptions()
-      .setSsl(config.apiBaseUrl().startsWith("https"))
+      .setSsl(ssl)
+      .setTrustAll(ssl && config.apiTrustAll())
+      .setVerifyHost(!(ssl && config.apiTrustAll()))
       .setFollowRedirects(true));
   }
 
@@ -155,10 +160,14 @@ public final class GatewayClient {
 
   private Future<Void> connectAndAuth(String token, long userId) {
     selfId = userId;
+    // trustAll 只跳过证书链，不跳过主机名校验：容器内用 gateway 主机名连只签给
+    // pomelo.host 的证书时必须一并关闭（与 benchmark 客户端同一处理）
+    boolean tls = config.gatewayTls();
+    boolean trustAll = tls && config.gatewayTrustAll();
     NetClient client = vertx.createNetClient(new NetClientOptions()
-      .setSsl(config.gatewayTls())
-      .setHostnameVerificationAlgorithm(config.gatewayTls() ? "HTTPS" : "NONE")
-      .setTrustAll(config.gatewayTls()));
+      .setSsl(tls)
+      .setTrustAll(trustAll)
+      .setHostnameVerificationAlgorithm(tls && !trustAll ? "HTTPS" : ""));
     return client.connect(config.gatewayPort(), config.gatewayHost())
       .compose(s -> {
         socket = s;
@@ -206,6 +215,11 @@ public final class GatewayClient {
   }
 
   private void onFrame(ImMessage msg) {
+    // PONG 既可能是无 messageId 的推送，也会作为 PING 的响应带回原 messageId；
+    // 必须在 pending 分支之前刷新存活时间，否则心跳永远判超时、反复重连
+    if (msg.getCmd() == CMD_PONG_VALUE) {
+      lastPongAt = System.currentTimeMillis();
+    }
     String messageId = msg.getMessageId();
     if (messageId != null && !messageId.isEmpty()) {
       CompletableFuture<ImMessage> future = pending.remove(messageId);
@@ -215,7 +229,6 @@ public final class GatewayClient {
       }
     }
     if (msg.getCmd() == CMD_PONG_VALUE) {
-      lastPongAt = System.currentTimeMillis();
       return;
     }
     // 推送帧（C2C_NOTIFY 等）：messageId 为空，交业务分拣

@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -52,14 +53,14 @@ public abstract class AbstractSseChatClient implements LlmClient {
   /** 协议端点路径，拼在 baseUrl 之后（如 /chat/completions 或 /messages） */
   protected abstract String endpointPath();
 
-  protected abstract JsonObject requestBody(String userText);
+  protected abstract JsonObject requestBody(List<LlmMessage> history, String userText);
 
   protected abstract Map<String, String> requestHeaders();
 
   protected abstract StreamParser parser();
 
   @Override
-  public void stream(String userText, Listener listener) {
+  public void stream(List<LlmMessage> history, String userText, Listener listener) {
     AtomicBoolean finished = new AtomicBoolean(false);
     long watchdog = vertx.setTimer(STREAM_TIMEOUT_MS, t -> {
       if (finished.compareAndSet(false, true)) {
@@ -113,7 +114,7 @@ public abstract class AbstractSseChatClient implements LlmClient {
       }
     });
 
-    Buffer body = Buffer.buffer(requestBody(userText).encode());
+    Buffer body = Buffer.buffer(requestBody(history, userText).encode());
     http.request(options)
       .onFailure(e -> {
         settle.run();

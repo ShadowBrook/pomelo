@@ -26,7 +26,10 @@ public record AiBotConfig(
   int maxTokens,
   String anthropicVersion,
   int batchIntervalMs,
-  int maxConcurrentStreams
+  int maxConcurrentStreams,
+  int historyTurns,
+  boolean apiTrustAll,
+  boolean gatewayTrustAll
 ) {
 
   public static AiBotConfig fromConfigHolder() {
@@ -45,7 +48,10 @@ public record AiBotConfig(
       ConfigHolder.getInt("ai.maxTokens", 2048),
       ConfigHolder.getString("ai.anthropicVersion", "2023-06-01"),
       ConfigHolder.getInt("ai.batchIntervalMs", 150),
-      ConfigHolder.getInt("ai.maxConcurrentStreams", 8));
+      ConfigHolder.getInt("ai.maxConcurrentStreams", 8),
+      ConfigHolder.getInt("ai.historyTurns", 6),
+      ConfigHolder.getBoolean("ai.apiTrustAll", false),
+      ConfigHolder.getBoolean("ai.gatewayTrustAll", false));
   }
 
   /** 校验必填项与格式合法性，配置错误直接 fail-fast */

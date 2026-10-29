@@ -30,9 +30,11 @@ public final class EchoLlmClient implements LlmClient {
   }
 
   @Override
-  public void stream(String userText, Listener listener) {
+  public void stream(List<LlmMessage> history, String userText, Listener listener) {
     Deque<Object[]> script = new ArrayDeque<>();
-    String reasoning = "收到 " + userText.length() + " 个字，echo 直接回显，不需要真的思考。";
+    String reasoning = history.isEmpty()
+      ? "收到 " + userText.length() + " 个字，echo 直接回显，不需要真的思考。"
+      : "收到 " + userText.length() + " 个字（带 " + history.size() + " 条历史），echo 直接回显。";
     for (String piece : split(reasoning, 6)) {
       script.add(new Object[]{StreamProto.ContentKind.CONTENT_KIND_REASONING, piece});
     }
