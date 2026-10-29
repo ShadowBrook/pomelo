@@ -27,10 +27,9 @@
       密码真相源在 grafana-data 卷而非 .env，重置法见部署文档 §3（4e187d6）
 - [x] 备案号上站 + 域名形态切换：实测生产 Login chunk 含 `beian.miit.gov.cn` 与备案号（构建期
       `VITE_ICP_BEIAN` 注入，不入库）；`https://pomelo.host` 由 Let's Encrypt 正常签发服务
-- [ ] 媒体面端口放行（用户侧，腾讯云安全组）：**3478/udp、7881/tcp 已通；`30000-30100/udp` 仍不通**
-      （未放行时通话「能接通但两端黑屏/无声」，信令走 443 所以看起来一切正常）。
-      自检：`python3 scripts/probe-media-ports.py pomelo.host`——注意 UDP 探针对媒体段存在假阴性
-      （LiveKit 未必对空闲端口回 STUN），放行后仍以双端真实通话为最终判据
+- [x] 媒体面端口放行（用户侧，腾讯云安全组）：3478/udp、7881/tcp、30000-30100/udp 已全通
+      （2026-10-29 用户确认；自检脚本 `python3 scripts/probe-media-ports.py pomelo.host`，
+      UDP 探针对媒体段存在假阴性，以双端真实通话为最终判据）
 
 ## 二、多端与消息（2026-09-21~22 实施）
 
@@ -57,9 +56,10 @@
 
 - [ ] `2026-08-20-scale-readiness-plan.md`：整体尚未实施
 - [ ] `2026-09-17-seqsvr-optimization-plan.md`：仅第一档可观测性已实施，其余待排期
-- [ ] `2026-09-03-llm-stream-message-design.md`：阶段一服务端通路已实施（feat/llm-stream，
-      2026-10-13，详见文档「实施记录」）；待办：阶段二 pomelo-web 前端（SDK 分支 + 流式气泡 +
-      打字机 UI）、阶段三 mock bot 端到端联调、群聊（C2G）延伸
+- [ ] `2026-09-03-llm-stream-message-design.md`：阶段一服务端通路（feat/llm-stream，2026-10-13）与
+      阶段二 pomelo-web 前端（pomelo-web `feat/llm-stream` 0a5feda，2026-10-29：SDK 0xD2 分片分支 +
+      静默退避 pull 收敛 + 打字机气泡/同 id 升级/中断标注，详见文档「实施记录」阶段二节）均已实施；
+      待办：阶段三 mock bot 端到端联调、群聊（C2G）延伸
 - [ ] `2026-09-08-reply-and-forward-message-design.md`：更新文档状态（核心链路已实施；
       设计中「reply_json 列 + 服务端反查覆盖」未落库，当前引用快照由客户端构建、服务端原样存储）
 - [ ] `AGENTS.md` 设计文档列表更新（引用/转发已实施；补头像/签名功能说明）
@@ -88,9 +88,8 @@
 
 ## 七A、服务端配置待办（用户侧）
 
-- [ ] 生产启用找回密码：服务器 `cp conf/mail.env.example conf/mail.env && chmod 600`
-      填 SMTP（授权码）后 `docker compose up -d --force-recreate pomelo`；
-      未配置时接口返回 503，不影响其他功能（步骤见部署文档 §8.1）
+- [x] 生产启用找回密码：服务器已配置 `conf/mail.env`（SMTP 授权码）并重建容器
+      （2026-10-29 用户确认；未配置时接口返回 503 的降级路径保留，步骤见部署文档 §8.1）
 
 ## 七、杂项
 

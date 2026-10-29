@@ -1,7 +1,7 @@
 # LLM 流式回复（打字机效果）消息方案
 
 > 日期：2026-09-03
-> 状态：实施中（阶段一服务端通路已落地，见文末「实施记录」；阶段二前端 / 阶段三 bot 联调待做）
+> 状态：实施中（阶段一服务端通路、阶段二 pomelo-web 前端已落地，见文末「实施记录」；阶段三 bot 联调待做）
 > 范围：Pomelo 服务端 + pomelo-web 前端 SDK
 
 ## 一、背景与目标
@@ -259,10 +259,12 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 - [x] 单测：push 不落库 / finish 恰落一条且带有效 seq / 离线只落库不推
 
 ### 阶段二：pomelo-web 客户端（P0，打字机可见）
-- [ ] SDK 增加 `STREAM_NOTIFY` 分支与 `'stream'` 事件（含乱序/重发校验）
-- [ ] store 流式气泡 + 升级逻辑 + ack；`useIMClient` 桥接
-- [ ] MessageBubble streaming 光标；MessageList 跟随滚动
-- [ ] vitest：分片聚合、同 id 升级、断线后 pull 收敛
+- [x] SDK 增加 `STREAM_NOTIFY` 分支与 `'stream'` 事件（含乱序/重发校验）
+- [x] store 流式气泡 + 升级逻辑 + ack；`useIMClient` 桥接
+- [x] MessageBubble streaming 光标；MessageList 跟随滚动
+- [x] vitest：分片聚合、同 id 升级、断线后 pull 收敛
+
+（2026-10-29 实施，pomelo-web `feat/llm-stream` 0a5feda，与草案的差异见文末「实施记录」阶段二节）
 
 ### 阶段三：bot 端 + 联调（P0→P1）
 - [ ] 一个 mock LLM bot（用现有 C2C 收用户消息，把文本按 chunk 上报）
@@ -305,5 +307,34 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 - 配置：`conf/config.yaml` `stream:` 段（`POMELO_STREAM_*` 环境变量可覆盖）
 - 指标：`im.stream.publish.latency{type}` / `im.stream.publish.total{type,result}`
 
-群聊（C2G）延伸仍按草案第七节留待二期。阶段二（pomelo-web SDK + store + 打字机 UI）
-与阶段三（mock bot + 端到端联调）在 pomelo-web 仓库与本仓库后续分支进行。
+群聊（C2G）延伸仍按草案第七节留待二期。阶段三（mock bot + 端到端联调）在本仓库后续分支进行。
+
+## 十一、实施记录（2026-10-29，pomelo-web `feat/llm-stream` 0a5feda）
+
+阶段二（pomelo-web 前端）已落地，与草案 §5.4 的差异与落点如下：
+
+| 项 | 草案 | 实际实施 |
+|---|------|---------|
+| finish 感知 | finish=true 分片推送携带 full_text，前端就地覆盖收尾 | **finish 分片服务端不转发**（阶段一实施记录已注明：只落库），前端改为**静默收敛**：最后一片静默 1.2s 后按指数退避 PULL（1.2s→2.4s→4.8s→9.6s→19.2s，最多 5 次）拉收尾正式消息，拉到同 id（= stream_id）即停；重连后 AUTH 离线同步兜底 |
+| 收尾 ACK | finish 时手动并发一次 RECEIVED ack | 正式消息经 PULL → `_onMessageReceived` 路径**自动进既有 batch ACK**，无需专门处理 |
+| 乱序处理 | seq_no 排序 + 丢片重传/整段重打 | seq_no ≤ 已应用序号直接丢弃（重复/回放）；跳片照常追加（无重传机制，最终以正式消息全文覆盖兜底） |
+| 中断判定 | finish_reason != stop 或断连 | finish_reason 不到达客户端；断连（connectionChange disconnected）+ **30s 分片看门狗**（bot 死了收不了尾）标注「已中断」，保留已出内容，升级通道保留 |
+
+前端落点：
+
+- `sdk/types.ts`：`Cmd.CMD_STREAM_NOTIFY = 0x00D2`、`StreamChunk` 事件类型、`IMClientEvents.stream`
+- `sdk/client.ts`：独立 dispatch 分支（不进 `_onMessageReceived` 的去重/水位/ACK 语义）；
+  `streamSeqs` 活跃流表（去重 + 收敛状态）；`_onStreamQuiet` 退避 pull；
+  `_onMessageReceived` 命中 stream_id 时摘表并停拉；断连清理
+- `stores/useChatStore.ts`：`ChatMessage.streaming/streamInterrupted`；`onStreamChunk`
+  首片建气泡（bot 会话名下，纯 append，不触发未读/预览）；`onIncomingMessage` /
+  `addMessage` / `loadMoreHistory` / `openConversation` 四处**同 id 原地升级**
+  （全文覆盖 + 补 seq + 摘标记）；`markStreamingInterrupted`；30s 看门狗
+- `hooks/useIMClient.ts`：`'stream'` → `onStreamChunk` 桥接；断连 → `markStreamingInterrupted`
+- `components/MessageBubble`：流式光标（`.stream-cursor`，reduced-motion 降级）+「已中断」标注；
+  `components/MessageList`：自动滚底依赖追加流式内容长度
+- vitest 13 例：分片归一化（int64 字符串保全）/去重/乱序、静默退避 pull 与拉到即停、
+  气泡生命周期（建泡/升级/中断/看门狗/迟到分片/空串全文不回退）
+
+打字机节奏：前端零节流（草案开放问题 4 按 LLM 原始 token 节奏推的推荐项），
+mock bot（阶段三）按 100~200ms/片合批即可。
