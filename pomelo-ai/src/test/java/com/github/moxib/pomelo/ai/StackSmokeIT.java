@@ -78,13 +78,13 @@ class StackSmokeIT {
       user.request(CMD_C2C_REQ_VALUE, req, Map.of("userId", userId))
         .toCompletionStage().toCompletableFuture().get(20, TimeUnit.SECONDS);
 
+      // 只等正文：思考分片取决于模型是否输出 reasoning_content/thinking_delta
+      //（deepseek-flash 等非思考模型没有），不能作为链路判据
       long deadline = System.currentTimeMillis() + 30_000;
       while (System.currentTimeMillis() < deadline) {
-        boolean hasReasoning = chunks.stream().anyMatch(c ->
-          c.getKind() == StreamProto.ContentKind.CONTENT_KIND_REASONING && !c.getDelta().isEmpty());
         boolean hasAnswer = chunks.stream().anyMatch(c ->
           c.getKind() == StreamProto.ContentKind.CONTENT_KIND_ANSWER && !c.getDelta().isEmpty());
-        if (hasReasoning && hasAnswer) {
+        if (hasAnswer) {
           break;
         }
         Thread.sleep(200);
@@ -92,8 +92,6 @@ class StackSmokeIT {
       System.out.printf("[smoke] 收到 %d 个流式分片：思考=%s 正文=%s%n", chunks.size(),
         chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_REASONING),
         chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_ANSWER));
-      assertTrue(chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_REASONING),
-        "应收到思考分片");
       assertTrue(chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_ANSWER
         && !c.getDelta().isEmpty()), "应收到正文分片");
       // 分片序号单调（全流一条序列）
