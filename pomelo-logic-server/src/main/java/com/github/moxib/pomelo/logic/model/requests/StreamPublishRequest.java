@@ -20,7 +20,9 @@ public record StreamPublishRequest(
   boolean finish,
   String finishReason,
   long createdAt,
-  Map<String, String> ext
+  Map<String, String> ext,
+  int kind,
+  int msgType
 ) {
 
   public static StreamPublishRequest fromProto(StreamProto.StreamPublishReq proto) {
@@ -35,6 +37,8 @@ public record StreamPublishRequest(
       chunk.getFinish(),
       chunk.getFinishReason(),
       chunk.getCreatedAt(),
-      chunk.getExtMap());
+      chunk.getExtMap(),
+      chunk.getKindValue(),
+      chunk.getMsgType());
   }
 }

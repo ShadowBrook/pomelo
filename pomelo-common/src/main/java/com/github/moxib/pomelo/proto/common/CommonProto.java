@@ -1492,6 +1492,14 @@ public final class CommonProto {
     MSG_TYPE_REPLY(9),
     /**
      * <pre>
+     * Markdown 文本（LLM bot 正文常用；渲染走 markdown 管线，不认识的端按纯文本降级）
+     * </pre>
+     *
+     * <code>MSG_TYPE_MARKDOWN = 10;</code>
+     */
+    MSG_TYPE_MARKDOWN(10),
+    /**
+     * <pre>
      * 系统消息
      * </pre>
      *
@@ -1571,6 +1579,14 @@ public final class CommonProto {
     public static final int MSG_TYPE_REPLY_VALUE = 9;
     /**
      * <pre>
+     * Markdown 文本（LLM bot 正文常用；渲染走 markdown 管线，不认识的端按纯文本降级）
+     * </pre>
+     *
+     * <code>MSG_TYPE_MARKDOWN = 10;</code>
+     */
+    public static final int MSG_TYPE_MARKDOWN_VALUE = 10;
+    /**
+     * <pre>
      * 系统消息
      * </pre>
      *
@@ -1612,6 +1628,7 @@ public final class CommonProto {
         case 6: return MSG_TYPE_EMOJI;
         case 8: return MSG_TYPE_FORWARD;
         case 9: return MSG_TYPE_REPLY;
+        case 10: return MSG_TYPE_MARKDOWN;
         case 99: return MSG_TYPE_SYSTEM;
         default: return null;
       }
@@ -3683,15 +3700,15 @@ java.lang.String defaultValue) {
       "\022\034\n\027CMD_PROFILE_UPDATE_RESP\020\301\001\022\033\n\026CMD_ST" +
       "REAM_PUBLISH_REQ\020\320\001\022\034\n\027CMD_STREAM_PUBLIS" +
       "H_RESP\020\321\001\022\026\n\021CMD_STREAM_NOTIFY\020\322\001\022\017\n\tCMD" +
-      "_ERROR\020\377\377\003*\324\001\n\007MsgType\022\024\n\020MSG_TYPE_UNKNO" +
+      "_ERROR\020\377\377\003*\353\001\n\007MsgType\022\024\n\020MSG_TYPE_UNKNO" +
       "WN\020\000\022\021\n\rMSG_TYPE_TEXT\020\001\022\022\n\016MSG_TYPE_IMAG" +
       "E\020\002\022\022\n\016MSG_TYPE_VOICE\020\003\022\022\n\016MSG_TYPE_VIDE" +
       "O\020\004\022\021\n\rMSG_TYPE_FILE\020\005\022\022\n\016MSG_TYPE_EMOJI" +
       "\020\006\022\024\n\020MSG_TYPE_FORWARD\020\010\022\022\n\016MSG_TYPE_REP" +
-      "LY\020\t\022\023\n\017MSG_TYPE_SYSTEM\020c*!\n\007AckType\022\014\n\010" +
-      "RECEIVED\020\000\022\010\n\004SEEN\020\001B3\n$com.github.moxib" +
-      ".pomelo.proto.commonB\013CommonProtob\006proto" +
-      "3"
+      "LY\020\t\022\025\n\021MSG_TYPE_MARKDOWN\020\n\022\023\n\017MSG_TYPE_" +
+      "SYSTEM\020c*!\n\007AckType\022\014\n\010RECEIVED\020\000\022\010\n\004SEE" +
+      "N\020\001B3\n$com.github.moxib.pomelo.proto.com" +
+      "monB\013CommonProtob\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,

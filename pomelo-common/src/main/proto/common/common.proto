@@ -210,6 +210,8 @@ enum MsgType {
     MSG_TYPE_FORWARD = 8;
     // 引用消息（包装类型：content 为 {reply: 快照, body: 原消息} JSON）
     MSG_TYPE_REPLY   = 9;
+    // Markdown 文本（LLM bot 正文常用；渲染走 markdown 管线，不认识的端按纯文本降级）
+    MSG_TYPE_MARKDOWN = 10;
     // 系统消息
     MSG_TYPE_SYSTEM  = 99;
 }

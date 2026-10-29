@@ -14,6 +14,15 @@ option java_outer_classname = "StreamProto";
 // 历史拉取/离线补齐全部复用现有 PULL 通道。
 // ============================================================================
 
+// 内容种类：本分片 delta 属于思考过程还是正文。
+// proto3 缺省 0 = 正文：旧 bot 不设值时行为完全不变。
+// 思考分片同样瞬态转推、计入同一限流口径，但不参与收尾落库（full_text 只含正文），
+// 客户端把它渲染进「思考过程」折叠区（前端瞬态，不随正式消息持久化）。
+enum ContentKind {
+    CONTENT_KIND_ANSWER    = 0;
+    CONTENT_KIND_REASONING = 1;
+}
+
 // 流式分片（bot C→S 上行于 StreamPublishReq 内嵌；服务端重建后以 StreamNotify 转推目标用户）
 message StreamChunk {
     // 流 ID，即收尾正式消息将使用的 messageId（服务端预分配下发）
@@ -22,7 +31,7 @@ message StreamChunk {
     int64 sender_id      = 2;
     // 目标用户 ID
     int64 recipient_id   = 3;
-    // 0 起始的分片序号（客户端校验乱序/丢片）
+    // 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
     int32 seq_no         = 4;
     // 增量文本（打字机内容）
     string delta         = 5;
@@ -35,6 +44,11 @@ message StreamChunk {
     int64 created_at     = 9;
     // 预留（如 model、tokens 统计）；服务端不转发该字段给客户端
     map<string, string> ext = 10;
+    // 本分片的内容种类（思考/正文），服务端重建转推时透传
+    ContentKind kind     = 11;
+    // 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+    // 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+    int32 msg_type       = 12;
 }
 
 // C→S：bot 上报一条流式分片（finish=true 即收尾，触发服务端落库）

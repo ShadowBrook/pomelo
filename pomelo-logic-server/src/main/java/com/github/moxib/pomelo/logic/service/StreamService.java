@@ -17,11 +17,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_STREAM_NOTIFY_VALUE;
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_STREAM_PUBLISH_RESP_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE;
 import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE;
 
 /**
@@ -40,6 +42,10 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_
 public class StreamService extends ServiceBase {
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamService.class);
+
+  // 收尾落库允许的正文消息类型：流式正文只可能是这两种，白名单外的值按 TEXT 兜底
+  //（bot 是第一方白名单账号，此处防的是 bug 而非恶意——比如误传 IMAGE 导致读侧按媒体解析）
+  private static final Set<Integer> ALLOWED_MSG_TYPES = Set.of(MSG_TYPE_TEXT_VALUE, MSG_TYPE_MARKDOWN_VALUE);
 
   private final PushRouter pushRouter;
   private final MessageRepository messageRepo;
@@ -108,6 +114,12 @@ public class StreamService extends ServiceBase {
           buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "streamId 和 recipientId 必须为正"));
       }
       if (req.finish()) {
+        if (utf8Len(req.fullText()) == 0) {
+          // 纯思考流（reasoning 中 length 用尽/出错）没有正文可落：拒绝收尾，
+          // 登记留给 TTL 清理；客户端气泡保留已出思考并按超时标注中断
+          return Future.succeededFuture(
+            buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 为空，拒绝落空消息"));
+        }
         if (utf8Len(req.fullText()) > config.maxStreamBytes()) {
           return Future.succeededFuture(
             buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 超过流内容上限"));
@@ -170,6 +182,8 @@ public class StreamService extends ServiceBase {
           .setRecipientId(req.recipientId())
           .setSeqNo(req.seqNo())
           .setDelta(req.delta())
+          .setKindValue(req.kind())
+          .setMsgType(req.msgType())
           .setCreatedAt(System.currentTimeMillis())
           .build()
           .toByteArray();
@@ -188,6 +202,7 @@ public class StreamService extends ServiceBase {
   private Future<ImMessage> finishStream(ImMessage request, StreamPublishRequest req,
                                          long botId, AtomicReference<String> type) {
     long now = System.currentTimeMillis();
+    int msgType = ALLOWED_MSG_TYPES.contains(req.msgType()) ? req.msgType() : MSG_TYPE_TEXT_VALUE;
     return seqClient.fetchNextSequence(req.recipientId())
       .compose(seq -> {
         MessageRecord record = MessageRecord.builder()
@@ -195,7 +210,7 @@ public class StreamService extends ServiceBase {
           .senderId(botId)
           .recipientId(req.recipientId())
           .conversationId(MessageRecord.buildConversationId(botId, req.recipientId()))
-          .msgType(MSG_TYPE_TEXT_VALUE)
+          .msgType(msgType)
           .content(req.fullText())
           .seq(seq)
           .status(0)

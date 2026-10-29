@@ -15,6 +15,121 @@ public final class StreamProto {
     registerAllExtensions(
         (com.google.protobuf.ExtensionRegistryLite) registry);
   }
+  /**
+   * <pre>
+   * 内容种类：本分片 delta 属于思考过程还是正文。
+   * proto3 缺省 0 = 正文：旧 bot 不设值时行为完全不变。
+   * 思考分片同样瞬态转推、计入同一限流口径，但不参与收尾落库（full_text 只含正文），
+   * 客户端把它渲染进「思考过程」折叠区（前端瞬态，不随正式消息持久化）。
+   * </pre>
+   *
+   * Protobuf enum {@code im.stream.ContentKind}
+   */
+  public enum ContentKind
+      implements com.google.protobuf.ProtocolMessageEnum {
+    /**
+     * <code>CONTENT_KIND_ANSWER = 0;</code>
+     */
+    CONTENT_KIND_ANSWER(0),
+    /**
+     * <code>CONTENT_KIND_REASONING = 1;</code>
+     */
+    CONTENT_KIND_REASONING(1),
+    UNRECOGNIZED(-1),
+    ;
+
+    /**
+     * <code>CONTENT_KIND_ANSWER = 0;</code>
+     */
+    public static final int CONTENT_KIND_ANSWER_VALUE = 0;
+    /**
+     * <code>CONTENT_KIND_REASONING = 1;</code>
+     */
+    public static final int CONTENT_KIND_REASONING_VALUE = 1;
+
+
+    public final int getNumber() {
+      if (this == UNRECOGNIZED) {
+        throw new java.lang.IllegalArgumentException(
+            "Can't get the number of an unknown enum value.");
+      }
+      return value;
+    }
+
+    /**
+     * @param value The numeric wire value of the corresponding enum entry.
+     * @return The enum associated with the given numeric wire value.
+     * @deprecated Use {@link #forNumber(int)} instead.
+     */
+    @java.lang.Deprecated
+    public static ContentKind valueOf(int value) {
+      return forNumber(value);
+    }
+
+    /**
+     * @param value The numeric wire value of the corresponding enum entry.
+     * @return The enum associated with the given numeric wire value.
+     */
+    public static ContentKind forNumber(int value) {
+      switch (value) {
+        case 0: return CONTENT_KIND_ANSWER;
+        case 1: return CONTENT_KIND_REASONING;
+        default: return null;
+      }
+    }
+
+    public static com.google.protobuf.Internal.EnumLiteMap<ContentKind>
+        internalGetValueMap() {
+      return internalValueMap;
+    }
+    private static final com.google.protobuf.Internal.EnumLiteMap<
+        ContentKind> internalValueMap =
+          new com.google.protobuf.Internal.EnumLiteMap<ContentKind>() {
+            public ContentKind findValueByNumber(int number) {
+              return ContentKind.forNumber(number);
+            }
+          };
+
+    public final com.google.protobuf.Descriptors.EnumValueDescriptor
+        getValueDescriptor() {
+      if (this == UNRECOGNIZED) {
+        throw new java.lang.IllegalStateException(
+            "Can't get the descriptor of an unrecognized enum value.");
+      }
+      return getDescriptor().getValues().get(ordinal());
+    }
+    public final com.google.protobuf.Descriptors.EnumDescriptor
+        getDescriptorForType() {
+      return getDescriptor();
+    }
+    public static final com.google.protobuf.Descriptors.EnumDescriptor
+        getDescriptor() {
+      return com.github.moxib.pomelo.proto.stream.StreamProto.getDescriptor().getEnumTypes().get(0);
+    }
+
+    private static final ContentKind[] VALUES = values();
+
+    public static ContentKind valueOf(
+        com.google.protobuf.Descriptors.EnumValueDescriptor desc) {
+      if (desc.getType() != getDescriptor()) {
+        throw new java.lang.IllegalArgumentException(
+          "EnumValueDescriptor is not for this type.");
+      }
+      if (desc.getIndex() == -1) {
+        return UNRECOGNIZED;
+      }
+      return VALUES[desc.getIndex()];
+    }
+
+    private final int value;
+
+    private ContentKind(int value) {
+      this.value = value;
+    }
+
+    // @@protoc_insertion_point(enum_scope:im.stream.ContentKind)
+  }
+
   public interface StreamChunkOrBuilder extends
       // @@protoc_insertion_point(interface_extends:im.stream.StreamChunk)
       com.google.protobuf.MessageOrBuilder {
@@ -51,7 +166,7 @@ public final class StreamProto {
 
     /**
      * <pre>
-     * 0 起始的分片序号（客户端校验乱序/丢片）
+     * 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
      * </pre>
      *
      * <code>int32 seq_no = 4;</code>
@@ -188,6 +303,36 @@ java.lang.String defaultValue);
      */
     java.lang.String getExtOrThrow(
         java.lang.String key);
+
+    /**
+     * <pre>
+     * 本分片的内容种类（思考/正文），服务端重建转推时透传
+     * </pre>
+     *
+     * <code>.im.stream.ContentKind kind = 11;</code>
+     * @return The enum numeric value on the wire for kind.
+     */
+    int getKindValue();
+    /**
+     * <pre>
+     * 本分片的内容种类（思考/正文），服务端重建转推时透传
+     * </pre>
+     *
+     * <code>.im.stream.ContentKind kind = 11;</code>
+     * @return The kind.
+     */
+    com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind getKind();
+
+    /**
+     * <pre>
+     * 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+     * 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+     * </pre>
+     *
+     * <code>int32 msg_type = 12;</code>
+     * @return The msgType.
+     */
+    int getMsgType();
   }
   /**
    * <pre>
@@ -209,6 +354,7 @@ java.lang.String defaultValue);
       delta_ = "";
       fullText_ = "";
       finishReason_ = "";
+      kind_ = 0;
     }
 
     @java.lang.Override
@@ -292,7 +438,7 @@ java.lang.String defaultValue);
     private int seqNo_ = 0;
     /**
      * <pre>
-     * 0 起始的分片序号（客户端校验乱序/丢片）
+     * 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
      * </pre>
      *
      * <code>int32 seq_no = 4;</code>
@@ -565,6 +711,48 @@ java.lang.String defaultValue) {
       return map.get(key);
     }
 
+    public static final int KIND_FIELD_NUMBER = 11;
+    private int kind_ = 0;
+    /**
+     * <pre>
+     * 本分片的内容种类（思考/正文），服务端重建转推时透传
+     * </pre>
+     *
+     * <code>.im.stream.ContentKind kind = 11;</code>
+     * @return The enum numeric value on the wire for kind.
+     */
+    @java.lang.Override public int getKindValue() {
+      return kind_;
+    }
+    /**
+     * <pre>
+     * 本分片的内容种类（思考/正文），服务端重建转推时透传
+     * </pre>
+     *
+     * <code>.im.stream.ContentKind kind = 11;</code>
+     * @return The kind.
+     */
+    @java.lang.Override public com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind getKind() {
+      com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind result = com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.forNumber(kind_);
+      return result == null ? com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.UNRECOGNIZED : result;
+    }
+
+    public static final int MSG_TYPE_FIELD_NUMBER = 12;
+    private int msgType_ = 0;
+    /**
+     * <pre>
+     * 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+     * 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+     * </pre>
+     *
+     * <code>int32 msg_type = 12;</code>
+     * @return The msgType.
+     */
+    @java.lang.Override
+    public int getMsgType() {
+      return msgType_;
+    }
+
     private byte memoizedIsInitialized = -1;
     @java.lang.Override
     public final boolean isInitialized() {
@@ -612,6 +800,12 @@ java.lang.String defaultValue) {
           internalGetExt(),
           ExtDefaultEntryHolder.defaultEntry,
           10);
+      if (kind_ != com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.CONTENT_KIND_ANSWER.getNumber()) {
+        output.writeEnum(11, kind_);
+      }
+      if (msgType_ != 0) {
+        output.writeInt32(12, msgType_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -664,6 +858,14 @@ java.lang.String defaultValue) {
         size += com.google.protobuf.CodedOutputStream
             .computeMessageSize(10, ext__);
       }
+      if (kind_ != com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.CONTENT_KIND_ANSWER.getNumber()) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeEnumSize(11, kind_);
+      }
+      if (msgType_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(12, msgType_);
+      }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
       return size;
@@ -699,6 +901,9 @@ java.lang.String defaultValue) {
           != other.getCreatedAt()) return false;
       if (!internalGetExt().equals(
           other.internalGetExt())) return false;
+      if (kind_ != other.kind_) return false;
+      if (getMsgType()
+          != other.getMsgType()) return false;
       if (!getUnknownFields().equals(other.getUnknownFields())) return false;
       return true;
     }
@@ -737,6 +942,10 @@ java.lang.String defaultValue) {
         hash = (37 * hash) + EXT_FIELD_NUMBER;
         hash = (53 * hash) + internalGetExt().hashCode();
       }
+      hash = (37 * hash) + KIND_FIELD_NUMBER;
+      hash = (53 * hash) + kind_;
+      hash = (37 * hash) + MSG_TYPE_FIELD_NUMBER;
+      hash = (53 * hash) + getMsgType();
       hash = (29 * hash) + getUnknownFields().hashCode();
       memoizedHashCode = hash;
       return hash;
@@ -904,6 +1113,8 @@ java.lang.String defaultValue) {
         finishReason_ = "";
         createdAt_ = 0L;
         internalGetMutableExt().clear();
+        kind_ = 0;
+        msgType_ = 0;
         return this;
       }
 
@@ -967,6 +1178,12 @@ java.lang.String defaultValue) {
         if (((from_bitField0_ & 0x00000200) != 0)) {
           result.ext_ = internalGetExt();
           result.ext_.makeImmutable();
+        }
+        if (((from_bitField0_ & 0x00000400) != 0)) {
+          result.kind_ = kind_;
+        }
+        if (((from_bitField0_ & 0x00000800) != 0)) {
+          result.msgType_ = msgType_;
         }
       }
 
@@ -1050,6 +1267,12 @@ java.lang.String defaultValue) {
         internalGetMutableExt().mergeFrom(
             other.internalGetExt());
         bitField0_ |= 0x00000200;
+        if (other.kind_ != 0) {
+          setKindValue(other.getKindValue());
+        }
+        if (other.getMsgType() != 0) {
+          setMsgType(other.getMsgType());
+        }
         this.mergeUnknownFields(other.getUnknownFields());
         onChanged();
         return this;
@@ -1130,6 +1353,16 @@ java.lang.String defaultValue) {
                 bitField0_ |= 0x00000200;
                 break;
               } // case 82
+              case 88: {
+                kind_ = input.readEnum();
+                bitField0_ |= 0x00000400;
+                break;
+              } // case 88
+              case 96: {
+                msgType_ = input.readInt32();
+                bitField0_ |= 0x00000800;
+                break;
+              } // case 96
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -1282,7 +1515,7 @@ java.lang.String defaultValue) {
       private int seqNo_ ;
       /**
        * <pre>
-       * 0 起始的分片序号（客户端校验乱序/丢片）
+       * 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
        * </pre>
        *
        * <code>int32 seq_no = 4;</code>
@@ -1294,7 +1527,7 @@ java.lang.String defaultValue) {
       }
       /**
        * <pre>
-       * 0 起始的分片序号（客户端校验乱序/丢片）
+       * 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
        * </pre>
        *
        * <code>int32 seq_no = 4;</code>
@@ -1310,7 +1543,7 @@ java.lang.String defaultValue) {
       }
       /**
        * <pre>
-       * 0 起始的分片序号（客户端校验乱序/丢片）
+       * 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
        * </pre>
        *
        * <code>int32 seq_no = 4;</code>
@@ -1827,6 +2060,126 @@ java.lang.String defaultValue) {
         internalGetMutableExt().getMutableMap()
             .putAll(values);
         bitField0_ |= 0x00000200;
+        return this;
+      }
+
+      private int kind_ = 0;
+      /**
+       * <pre>
+       * 本分片的内容种类（思考/正文），服务端重建转推时透传
+       * </pre>
+       *
+       * <code>.im.stream.ContentKind kind = 11;</code>
+       * @return The enum numeric value on the wire for kind.
+       */
+      @java.lang.Override public int getKindValue() {
+        return kind_;
+      }
+      /**
+       * <pre>
+       * 本分片的内容种类（思考/正文），服务端重建转推时透传
+       * </pre>
+       *
+       * <code>.im.stream.ContentKind kind = 11;</code>
+       * @param value The enum numeric value on the wire for kind to set.
+       * @return This builder for chaining.
+       */
+      public Builder setKindValue(int value) {
+        kind_ = value;
+        bitField0_ |= 0x00000400;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * 本分片的内容种类（思考/正文），服务端重建转推时透传
+       * </pre>
+       *
+       * <code>.im.stream.ContentKind kind = 11;</code>
+       * @return The kind.
+       */
+      @java.lang.Override
+      public com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind getKind() {
+        com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind result = com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.forNumber(kind_);
+        return result == null ? com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.UNRECOGNIZED : result;
+      }
+      /**
+       * <pre>
+       * 本分片的内容种类（思考/正文），服务端重建转推时透传
+       * </pre>
+       *
+       * <code>.im.stream.ContentKind kind = 11;</code>
+       * @param value The kind to set.
+       * @return This builder for chaining.
+       */
+      public Builder setKind(com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind value) {
+        if (value == null) {
+          throw new NullPointerException();
+        }
+        bitField0_ |= 0x00000400;
+        kind_ = value.getNumber();
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * 本分片的内容种类（思考/正文），服务端重建转推时透传
+       * </pre>
+       *
+       * <code>.im.stream.ContentKind kind = 11;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearKind() {
+        bitField0_ = (bitField0_ & ~0x00000400);
+        kind_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private int msgType_ ;
+      /**
+       * <pre>
+       * 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+       * 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+       * </pre>
+       *
+       * <code>int32 msg_type = 12;</code>
+       * @return The msgType.
+       */
+      @java.lang.Override
+      public int getMsgType() {
+        return msgType_;
+      }
+      /**
+       * <pre>
+       * 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+       * 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+       * </pre>
+       *
+       * <code>int32 msg_type = 12;</code>
+       * @param value The msgType to set.
+       * @return This builder for chaining.
+       */
+      public Builder setMsgType(int value) {
+
+        msgType_ = value;
+        bitField0_ |= 0x00000800;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+       * 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+       * </pre>
+       *
+       * <code>int32 msg_type = 12;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearMsgType() {
+        bitField0_ = (bitField0_ & ~0x00000800);
+        msgType_ = 0;
+        onChanged();
         return this;
       }
       @java.lang.Override
@@ -3531,20 +3884,23 @@ java.lang.String defaultValue) {
       descriptor;
   static {
     java.lang.String[] descriptorData = {
-      "\n\023stream/stream.proto\022\tim.stream\"\220\002\n\013Str" +
+      "\n\023stream/stream.proto\022\tim.stream\"\310\002\n\013Str" +
       "eamChunk\022\021\n\tstream_id\030\001 \001(\003\022\021\n\tsender_id" +
       "\030\002 \001(\003\022\024\n\014recipient_id\030\003 \001(\003\022\016\n\006seq_no\030\004" +
       " \001(\005\022\r\n\005delta\030\005 \001(\t\022\021\n\tfull_text\030\006 \001(\t\022\016" +
       "\n\006finish\030\007 \001(\010\022\025\n\rfinish_reason\030\010 \001(\t\022\022\n" +
       "\ncreated_at\030\t \001(\003\022,\n\003ext\030\n \003(\0132\037.im.stre" +
-      "am.StreamChunk.ExtEntry\032*\n\010ExtEntry\022\013\n\003k" +
-      "ey\030\001 \001(\t\022\r\n\005value\030\002 \001(\t:\0028\001\"9\n\020StreamPub" +
-      "lishReq\022%\n\005chunk\030\001 \001(\0132\026.im.stream.Strea" +
-      "mChunk\"t\n\021StreamPublishResp\022\014\n\004code\030\001 \001(" +
-      "\005\022\017\n\007message\030\002 \001(\t\022\021\n\tstream_id\030\003 \001(\003\022\020\n" +
-      "\003seq\030\004 \001(\003H\000\210\001\001\022\023\n\013server_time\030\005 \001(\003B\006\n\004" +
-      "_seqB3\n$com.github.moxib.pomelo.proto.st" +
-      "reamB\013StreamProtob\006proto3"
+      "am.StreamChunk.ExtEntry\022$\n\004kind\030\013 \001(\0162\026." +
+      "im.stream.ContentKind\022\020\n\010msg_type\030\014 \001(\005\032" +
+      "*\n\010ExtEntry\022\013\n\003key\030\001 \001(\t\022\r\n\005value\030\002 \001(\t:" +
+      "\0028\001\"9\n\020StreamPublishReq\022%\n\005chunk\030\001 \001(\0132\026" +
+      ".im.stream.StreamChunk\"t\n\021StreamPublishR" +
+      "esp\022\014\n\004code\030\001 \001(\005\022\017\n\007message\030\002 \001(\t\022\021\n\tst" +
+      "ream_id\030\003 \001(\003\022\020\n\003seq\030\004 \001(\003H\000\210\001\001\022\023\n\013serve" +
+      "r_time\030\005 \001(\003B\006\n\004_seq*B\n\013ContentKind\022\027\n\023C" +
+      "ONTENT_KIND_ANSWER\020\000\022\032\n\026CONTENT_KIND_REA" +
+      "SONING\020\001B3\n$com.github.moxib.pomelo.prot" +
+      "o.streamB\013StreamProtob\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -3555,7 +3911,7 @@ java.lang.String defaultValue) {
     internal_static_im_stream_StreamChunk_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_im_stream_StreamChunk_descriptor,
-        new java.lang.String[] { "StreamId", "SenderId", "RecipientId", "SeqNo", "Delta", "FullText", "Finish", "FinishReason", "CreatedAt", "Ext", });
+        new java.lang.String[] { "StreamId", "SenderId", "RecipientId", "SeqNo", "Delta", "FullText", "Finish", "FinishReason", "CreatedAt", "Ext", "Kind", "MsgType", });
     internal_static_im_stream_StreamChunk_ExtEntry_descriptor =
       internal_static_im_stream_StreamChunk_descriptor.getNestedTypes().get(0);
     internal_static_im_stream_StreamChunk_ExtEntry_fieldAccessorTable = new

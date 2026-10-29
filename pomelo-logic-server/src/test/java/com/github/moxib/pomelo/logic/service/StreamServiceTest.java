@@ -125,6 +125,13 @@ class StreamServiceTest {
 
   private static ImMessage publishReq(long senderId, long streamId, long recipientId,
                                       int seqNo, String delta, String fullText, boolean finish) {
+    return publishReq(senderId, streamId, recipientId, seqNo, delta, fullText, finish,
+      StreamProto.ContentKind.CONTENT_KIND_ANSWER_VALUE, 0);
+  }
+
+  private static ImMessage publishReq(long senderId, long streamId, long recipientId,
+                                      int seqNo, String delta, String fullText, boolean finish,
+                                      int kind, int msgType) {
     StreamProto.StreamChunk chunk = StreamProto.StreamChunk.newBuilder()
       .setStreamId(streamId)
       .setSenderId(senderId)
@@ -133,6 +140,8 @@ class StreamServiceTest {
       .setDelta(delta == null ? "" : delta)
       .setFullText(fullText == null ? "" : fullText)
       .setFinish(finish)
+      .setKindValue(kind)
+      .setMsgType(msgType)
       .build();
     byte[] body = StreamProto.StreamPublishReq.newBuilder().setChunk(chunk).build().toByteArray();
     Map<String, String> headers = new HashMap<>();
@@ -343,5 +352,55 @@ class StreamServiceTest {
     assertDoesNotThrow(() -> ProtobufCodec.getCodec(CMD_STREAM_PUBLISH_REQ_VALUE));
     assertDoesNotThrow(() -> ProtobufCodec.getCodec(CMD_STREAM_PUBLISH_RESP_VALUE));
     assertDoesNotThrow(() -> ProtobufCodec.getCodec(CMD_STREAM_NOTIFY_VALUE));
+  }
+
+  @Test
+  @DisplayName("思考分片（kind=REASONING）与 msg_type 重建转推时透传")
+  void kindAndMsgTypeAreForwardedInNotify() throws Exception {
+    long streamId = givenRegisteredStream(BOT_ID, USER_ID);
+
+    StreamProto.StreamPublishResp resp = processAndWait(service,
+      publishReq(BOT_ID, streamId, USER_ID, 0, "思考增量", null, false,
+        StreamProto.ContentKind.CONTENT_KIND_REASONING_VALUE,
+        com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE));
+
+    assertEquals(0, resp.getCode());
+    assertEquals(1, pushed.size());
+    StreamProto.StreamChunk notify = StreamProto.StreamChunk.parseFrom(pushed.get(0).getBody());
+    assertEquals(StreamProto.ContentKind.CONTENT_KIND_REASONING, notify.getKind());
+    assertEquals(com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE,
+      notify.getMsgType());
+    assertTrue(repo.idempotentSaves.isEmpty(), "思考分片同样不落库");
+  }
+
+  @Test
+  @DisplayName("finish 按上行 msg_type 落库；白名单外的值回退 TEXT")
+  void finishPersistsWithDeclaredMsgType() throws Exception {
+    long markdownStream = givenRegisteredStream(BOT_ID, USER_ID);
+    processAndWait(service,
+      publishReq(BOT_ID, markdownStream, USER_ID, 1, null, "# 标题", true, 0,
+        com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE));
+    assertEquals(com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE,
+      repo.idempotentSaves.get(0).getMsgType(), "MARKDOWN 应随流落库");
+
+    long bogusStream = givenRegisteredStream(BOT_ID, USER_ID);
+    processAndWait(service,
+      publishReq(BOT_ID, bogusStream, USER_ID, 1, null, "正文", true, 0,
+        2));
+    assertEquals(com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE,
+      repo.idempotentSaves.get(1).getMsgType(), "白名单外的 msg_type 回退 TEXT");
+  }
+
+  @Test
+  @DisplayName("空 full_text 收尾被拒绝：不落库（纯思考流没有正文可落）")
+  void emptyFullTextFinishIsRejected() throws Exception {
+    long streamId = givenRegisteredStream(BOT_ID, USER_ID);
+
+    StreamProto.StreamPublishResp resp = processAndWait(service,
+      publishReq(BOT_ID, streamId, USER_ID, 1, null, "", true));
+
+    assertEquals(400, resp.getCode());
+    assertTrue(repo.idempotentSaves.isEmpty(), "不应落空消息");
+    assertTrue(pushed.isEmpty());
   }
 }
