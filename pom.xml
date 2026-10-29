@@ -15,6 +15,7 @@
     <module>pomelo-logic-server</module>
     <module>pomelo-seqsvr</module>
     <module>pomelo-benchmark</module>
+    <module>pomelo-ai</module>
   </modules>
 
   <properties>
