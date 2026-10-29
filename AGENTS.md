@@ -15,6 +15,7 @@ Pomelo is an IM (Instant Messaging) server built on **Vert.x 5** (reactive, non-
 | `pomelo-logic-server` | Business services (C2C/C2G/groups/friends/ack/pull/auth/upload), PostgreSQL repositories, Redis, HTTP API (default 8888), snowflake ID generation |
 | `pomelo-seqsvr` | Sequence server (alloc / store / mediate / client SDK) — per-recipient monotonic seq allocation with lease-based failover |
 | `pomelo-benchmark` | Load-test client and metrics |
+| `pomelo-ai` | LLM bot 进程（DeepSeek/GLM 流式问答，见 `docs/2026-09-03-llm-stream-message-design.md`）：TCP 网关接入（AUTH/心跳/重连/离线水位）+ LLM SSE 客户端 + 分片合批上行（kind/msg_type）+ finish 收尾 |
 
 ## Build & Run Commands
 
