@@ -143,22 +143,35 @@ stream:
 
 # LLM bot 进程（pomelo-ai 模块读取；环境变量可用 POMELO_AI_* 覆盖，
 # 驼峰路径按下划线形态表达：POMELO_AI_BOT_USER_NAME → ai.botUserName、
-# POMELO_AI_DEEPSEEK_API_KEY → ai.deepseekApiKey）。密钥类一律走环境变量注入
+# POMELO_AI_API_KEY → ai.apiKey）。密钥类一律走环境变量注入。
+#
+# 接入按「协议格式」而非供应商划分（主流供应商都给其中一种）：
+#   openai    OpenAI 兼容 /chat/completions + Bearer 鉴权
+#             DeepSeek   https://api.deepseek.com              model: deepseek-chat / deepseek-reasoner
+#             GLM        https://open.bigmodel.cn/api/paas/v4   model: glm-4-plus / glm-z1-*
+#             Moonshot   https://api.moonshot.cn/v1             model: moonshot-v1-8k
+#             通义       https://dashscope.aliyuncs.com/compatible-mode/v1
+#   anthropic Claude Messages /messages + x-api-key 鉴权
+#             https://api.anthropic.com/v1                     model: claude-sonnet-4-5 等
+#   echo      内置假流式（端到端验收，无需外部调用）
 ai:
-  # echo=内置假流式（端到端验收）；deepseek=真实模型（PR2 接入）
-  provider: "echo"
+  format: "echo"
+  # 协议根路径（代码按格式自动追加 /chat/completions 或 /messages）
+  baseUrl: "https://api.deepseek.com"
+  apiKey: ""
+  model: "deepseek-chat"
+  # Anthropic 协议必填（OpenAI 兼容格式忽略该值）
+  maxTokens: 2048
+  anthropicVersion: "2023-06-01"
   # bot 账号（与 stream.botUserIds 登记的 im_user.id 对应），必填
   botUserName: ""
   botPassword: ""
-  # bot 视角的 HTTP API 与 TCP 网关地址（服务器进程只绑定不连接，故 bot 单独配置）
+  # bot 视角的 HTTP API 与 TCP 网关地址（bot 可独立部署，故与 gateway 段分开配置）
   apiBaseUrl: "http://127.0.0.1:8888"
   gatewayHost: "127.0.0.1"
   gatewayPort: 9000
   # 公网 tcps 接入（Caddy layer4 SNI 终结）时开启
   gatewayTls: false
-  deepseekBaseUrl: "https://api.deepseek.com"
-  deepseekApiKey: ""
-  model: "deepseek-chat"
   systemPrompt: "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"
   # 分片合批窗口（ms）：LLM token 太细，攒一批再上行
   batchIntervalMs: 150

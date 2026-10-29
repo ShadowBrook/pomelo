@@ -273,7 +273,12 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
       （bot 是服务端进程，与 benchmark 同路子；帧格式相同）。配置统一走
       `ConfigHolder` + `conf/config.yaml` 的 `ai:` 段（`POMELO_AI_*` 环境变量覆盖，
       驼峰路径按下划线形态：`POMELO_AI_BOT_USER_NAME → ai.botUserName`）。
-      DeepSeekClient（PR2）与多轮记忆随后接入
+      **模型接入按协议格式而非供应商划分**（`ai.format`）：
+      `openai`＝OpenAI 兼容 `/chat/completions` + Bearer（DeepSeek / GLM / Moonshot /
+      通义等），`anthropic`＝Messages `/messages` + x-api-key（Claude）；
+      换供应商只改 `ai.baseUrl` / `ai.model` / `ai.apiKey`。流式解析统一走
+      SSE 行切分（字节级，跨 chunk 不坏中文）→ 协议解析器（`reasoning_content`/
+      `reasoning`→思考，`text_delta`/`thinking_delta`→正文/思考）。剩多轮记忆待接
 - [ ] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
       （需起服务端 + 注册 bot 账号 + `stream.botUserIds` 白名单后联调）
 - [ ] 断连/重连、离线补拉、历史一致性场景验证

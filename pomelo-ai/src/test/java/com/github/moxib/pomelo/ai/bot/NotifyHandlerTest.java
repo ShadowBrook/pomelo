@@ -92,7 +92,9 @@ class NotifyHandlerTest {
   private NotifyHandler newHandler(CapturingLlm llm) {
     AiBotConfig config = new AiBotConfig(
       "http://127.0.0.1:8888", "127.0.0.1", 9000, false,
-      "bot", "pass", "echo", "", "", "", "", 40, 8);
+      "bot", "pass", "echo",
+      "https://api.deepseek.com", "", "deepseek-chat",
+      "", 2048, "2023-06-01", 40, 8);
     return new NotifyHandler(vertx, config, llm,
       () -> BOT_ID,
       chunk -> Future.succeededFuture(StreamProto.StreamPublishResp.newBuilder().setCode(0).build()));
