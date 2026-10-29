@@ -1,4 +1,4 @@
-package com.github.moxib.pomelo.ai.llm;
+package com.github.moxib.pomelo.llm;
 
 import io.vertx.core.buffer.Buffer;
 

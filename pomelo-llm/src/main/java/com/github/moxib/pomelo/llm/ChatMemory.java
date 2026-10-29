@@ -1,6 +1,6 @@
-package com.github.moxib.pomelo.ai.bot;
+package com.github.moxib.pomelo.llm;
 
-import com.github.moxib.pomelo.ai.llm.LlmMessage;
+import com.github.moxib.pomelo.llm.LlmMessage;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;

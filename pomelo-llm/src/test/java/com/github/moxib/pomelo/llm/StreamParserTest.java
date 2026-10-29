@@ -1,4 +1,4 @@
-package com.github.moxib.pomelo.ai.llm;
+package com.github.moxib.pomelo.llm;
 
 import com.github.moxib.pomelo.proto.stream.StreamProto;
 import org.junit.jupiter.api.DisplayName;

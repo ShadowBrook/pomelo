@@ -1,6 +1,6 @@
-package com.github.moxib.pomelo.ai.bot;
+package com.github.moxib.pomelo.llm;
 
-import com.github.moxib.pomelo.ai.llm.LlmMessage;
+import com.github.moxib.pomelo.llm.LlmMessage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

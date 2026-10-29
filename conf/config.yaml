@@ -181,3 +181,10 @@ ai:
   maxConcurrentStreams: 8
   # 每个用户保留的多轮上下文轮数（一轮＝一问一答；0=关闭记忆）
   historyTurns: 6
+  # 服务端代答：AI 账号没有在线会话时，由 logic-server 自己调模型完成流式回复
+  #（否则 bot 进程不在线时用户永远等不到回复）
+  serverFallback: true
+  # 每用户每日代答次数上限（0=不限）。服务端 key 计费，务必按需收紧
+  dailyQuota: 100
+  # 单用户单流占用时长：超时自动释放，防异常退出后该用户永久"生成中"
+  inflightTtlMs: 120000

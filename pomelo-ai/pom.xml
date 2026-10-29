@@ -19,6 +19,10 @@
       <artifactId>pomelo-common</artifactId>
     </dependency>
     <dependency>
+      <groupId>com.github.moxib</groupId>
+      <artifactId>pomelo-llm</artifactId>
+    </dependency>
+    <dependency>
       <groupId>io.vertx</groupId>
       <artifactId>vertx-core</artifactId>
     </dependency>

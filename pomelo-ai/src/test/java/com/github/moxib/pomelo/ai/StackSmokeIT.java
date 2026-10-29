@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import java.util.List;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -94,10 +96,17 @@ class StackSmokeIT {
         chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_ANSWER));
       assertTrue(chunks.stream().anyMatch(c -> c.getKind() == StreamProto.ContentKind.CONTENT_KIND_ANSWER
         && !c.getDelta().isEmpty()), "应收到正文分片");
-      // 分片序号单调（全流一条序列）
-      for (int i = 1; i < chunks.size(); i++) {
-        assertTrue(chunks.get(i).getSeqNo() > chunks.get(i - 1).getSeqNo(), "seq_no 应严格递增");
+      // seq_no 按流（stream_id）单调：bot 与代答切换瞬间可能同时收到两条流的分片，
+      // 跨流比较没有意义；同一流内必须严格递增
+      Map<Long, List<Integer>> seqsByStream = new LinkedHashMap<>();
+      for (StreamProto.StreamChunk c : chunks) {
+        seqsByStream.computeIfAbsent(c.getStreamId(), k -> new ArrayList<>()).add(c.getSeqNo());
       }
+      seqsByStream.forEach((sid, seqs) -> {
+        for (int i = 1; i < seqs.size(); i++) {
+          assertTrue(seqs.get(i) > seqs.get(i - 1), "同一流内 seq_no 应严格递增: stream=" + sid + " seqs=" + seqs);
+        }
+      });
       System.out.println("[smoke] botId=" + botId + " userId=" + userId + "（收尾落库断言见 SQL）");
     } finally {
       if (user != null) {

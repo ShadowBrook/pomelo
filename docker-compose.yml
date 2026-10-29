@@ -59,6 +59,9 @@ services:
       # LLM 流式通道白名单：登记后 C2C 才会给 bot 预下发 stream_id
       # （bot 账号 id 由 scripts/ai-bootstrap.sh 注册后写入 .env）
       POMELO_STREAM_BOTUSERIDS: "${POMELO_AI_BOT_USER_ID:-}"
+      # bot 进程离线时由服务端代答（模型参数取自 env_file conf/ai.env，与 bot 同一份）
+      POMELO_AI_SERVER_FALLBACK: "${POMELO_AI_SERVER_FALLBACK:-true}"
+      POMELO_AI_DAILY_QUOTA: "${POMELO_AI_DAILY_QUOTA:-100}"
       # JVM 参数
       JAVA_OPTS: "-Xms256m -Xmx512m"
     # JWT 签名密钥（HS256 密钥即签发权）与 LiveKit token 签名密钥：
@@ -68,6 +71,9 @@ services:
       - path: ./conf/livekit.env
       # 邮件（找回密码验证码）：模板见 conf/mail.env.example，缺省不启用（接口返回 503）
       - path: ./conf/mail.env
+        required: false
+      # 服务端 AI 代答与 bot 共用同一份模型配置（bot 离线时 logic 自己调模型）
+      - path: ./conf/ai.env
         required: false
     volumes: [./conf/tls:/certs:ro]
     depends_on:

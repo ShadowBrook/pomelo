@@ -1,6 +1,7 @@
 package com.github.moxib.pomelo.ai;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.llm.LlmClientFactory;
 
 /**
  * bot 进程配置：统一走 {@link ConfigHolder} + conf/config.yaml 的 `ai:` 段，
@@ -75,5 +76,11 @@ public record AiBotConfig(
 
   public boolean isEcho() {
     return "echo".equals(format);
+  }
+
+  /** 供共享工厂构造 LLM 客户端（与 logic-server 代答同一套参数语义） */
+  public LlmClientFactory.Settings toLlmSettings() {
+    return new LlmClientFactory.Settings(format, baseUrl, apiKey, model,
+      systemPrompt, maxTokens, anthropicVersion);
   }
 }

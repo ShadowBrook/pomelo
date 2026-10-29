@@ -19,6 +19,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +36,8 @@ public class C2CService extends ServiceBase {
   private final MediaUrlSigner mediaUrlSigner;
   // 流式回复协作方；null 表示本部署未装配流式通道（所有消息走普通路径）
   private final StreamService streamService;
+  // 服务端 AI 代答（bot 进程离线时接管）；null 表示未启用
+  private final AiReplyService aiReplyService;
 
   public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
                     SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner) {
@@ -42,12 +46,19 @@ public class C2CService extends ServiceBase {
 
   public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
                     SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner, StreamService streamService) {
+    this(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner, streamService, null);
+  }
+
+  public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
+                    SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner,
+                    StreamService streamService, AiReplyService aiReplyService) {
     this.pushRouter = pushRouter;
     this.messageRepo = messageRepo;
     this.seqClient = seqClient;
     this.snowflake = snowflake;
     this.mediaUrlSigner = mediaUrlSigner;
     this.streamService = streamService;
+    this.aiReplyService = aiReplyService;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -144,6 +155,7 @@ public class C2CService extends ServiceBase {
             .compose(inserted -> {
               if (inserted) {
                 publishC2CNotify(record, ctx.getSenderUserName(), ctx.getSenderNickname(), streamId);
+                maybeAnswerServerSide(record, streamId);
                 return Future.succeededFuture(C2CRespResult.builder()
                   .code(0).message("success")
                   .messageId(snowflakeId)
@@ -171,6 +183,31 @@ public class C2CService extends ServiceBase {
                 });
             });
         }));
+  }
+
+  /**
+   * bot 离线兜底：收件人是 AI 账号（streamId != 0 即已登记白名单）且没有在线路由时，
+   * 由服务端自己生成回复。在线时保持现状（bot 会收通知并上行分片），二者互斥。
+   * 只在用户发来文本类消息时触发；图片/文件等由 bot 侧规则处理（当前不回复）。
+   */
+  private void maybeAnswerServerSide(MessageRecord record, long streamId) {
+    if (aiReplyService == null || streamId == 0) {
+      return;
+    }
+    int msgType = record.getMsgType();
+    if (msgType != MSG_TYPE_TEXT_VALUE && msgType != MSG_TYPE_MARKDOWN_VALUE) {
+      return;
+    }
+    aiReplyService.shouldAnswer(record.getRecipientId())
+      .onSuccess(answer -> {
+        if (!answer) {
+          return;
+        }
+        LOG.info("bot 离线，服务端代答: botId={} userId={} streamId={}",
+          record.getRecipientId(), record.getSenderId(), streamId);
+        aiReplyService.answer(record.getRecipientId(), record.getSenderId(), streamId, record.getContent());
+      })
+      .onFailure(e -> LOG.warn("AI 代答判定失败，跳过: streamId={}", streamId, e));
   }
 
   private void publishC2CNotify(MessageRecord record, String senderUserName, String senderNickname, long streamId) {

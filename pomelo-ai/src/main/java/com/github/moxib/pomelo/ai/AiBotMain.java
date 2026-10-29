@@ -2,10 +2,8 @@ package com.github.moxib.pomelo.ai;
 
 import com.github.moxib.pomelo.ai.bot.NotifyHandler;
 import com.github.moxib.pomelo.ai.gateway.GatewayClient;
-import com.github.moxib.pomelo.ai.llm.AnthropicClient;
-import com.github.moxib.pomelo.ai.llm.EchoLlmClient;
-import com.github.moxib.pomelo.ai.llm.LlmClient;
-import com.github.moxib.pomelo.ai.llm.OpenAiCompatibleClient;
+import com.github.moxib.pomelo.llm.LlmClient;
+import com.github.moxib.pomelo.llm.LlmClientFactory;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import io.vertx.core.Vertx;
 import org.slf4j.Logger;
@@ -81,13 +79,6 @@ public final class AiBotMain {
   }
 
   private static LlmClient createLlm(Vertx vertx, AiBotConfig config) {
-    return switch (config.format()) {
-      case "echo" -> new EchoLlmClient(vertx);
-      case "openai" -> new OpenAiCompatibleClient(vertx, config.baseUrl(), config.apiKey(),
-        config.model(), config.systemPrompt());
-      case "anthropic" -> new AnthropicClient(vertx, config.baseUrl(), config.apiKey(),
-        config.model(), config.systemPrompt(), config.maxTokens(), config.anthropicVersion());
-      default -> throw new IllegalStateException("未知 ai.format: " + config.format());
-    };
+    return LlmClientFactory.create(vertx, config.toLlmSettings());
   }
 }

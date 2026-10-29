@@ -9,6 +9,9 @@ import com.github.moxib.pomelo.logic.infrastructure.PgGroupRepository;
 import com.github.moxib.pomelo.logic.infrastructure.PgMessageRepository;
 import com.github.moxib.pomelo.logic.infrastructure.PgPoolFactory;
 import com.github.moxib.pomelo.logic.infrastructure.RedisCallStateStore;
+import com.github.moxib.pomelo.config.SessionRouteTable;
+import com.github.moxib.pomelo.llm.LlmClientFactory;
+import com.github.moxib.pomelo.logic.infrastructure.RedisAiStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
 import com.github.moxib.pomelo.logic.infrastructure.RedisStreamStateStore;
 import com.github.moxib.pomelo.logic.service.*;
@@ -76,9 +79,24 @@ public class LogicVerticle extends VerticleBase {
         profileService = new ProfileService(vertx, mediaUrlSigner);
 
         // LLM 流式回复：bot 白名单为空时通道自动关闭（C2C 不下发 stream_id，上行一律拒绝）
+        var streamStateStore = new RedisStreamStateStore(RedisFactory.get(vertx));
         streamService = new StreamService(pushRouter, messageRepo, seqClient, snowflake,
-          new RedisStreamStateStore(RedisFactory.get(vertx)), StreamConfig.fromConfig());
-        c2cService = new C2CService(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner, streamService);
+          streamStateStore, StreamConfig.fromConfig());
+
+        // 服务端 AI 代答：bot 进程离线时由 logic 自己生成回复（ai.serverFallback）
+        var aiConfig = AiConfig.fromConfig();
+        AiReplyService aiReplyService = null;
+        if (aiConfig.usable()) {
+          aiReplyService = new AiReplyService(vertx, aiConfig,
+            LlmClientFactory.create(vertx, aiConfig.toLlmSettings()),
+            pushRouter, messageRepo, seqClient, streamStateStore,
+            new RedisAiStateStore(RedisFactory.get(vertx)),
+            BotPresence.from(new SessionRouteTable(vertx)));
+          LOG.info("服务端 AI 代答已启用（format={}, 日配额={}, bot 离线时接管）",
+            aiConfig.format(), aiConfig.dailyQuota());
+        }
+        c2cService = new C2CService(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner,
+          streamService, aiReplyService);
 
         // 音视频通话：token 签发 + 房间管理 + Redis 态 + 记录落库
         var livekitTokens = new LiveKitTokenService();

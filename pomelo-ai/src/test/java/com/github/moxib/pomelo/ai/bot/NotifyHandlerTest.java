@@ -1,8 +1,8 @@
 package com.github.moxib.pomelo.ai.bot;
 
 import com.github.moxib.pomelo.ai.AiBotConfig;
-import com.github.moxib.pomelo.ai.llm.LlmClient;
-import com.github.moxib.pomelo.ai.llm.LlmMessage;
+import com.github.moxib.pomelo.llm.LlmClient;
+import com.github.moxib.pomelo.llm.LlmMessage;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.proto.chat.ChatProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
