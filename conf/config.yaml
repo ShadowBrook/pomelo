@@ -160,8 +160,9 @@ ai:
   baseUrl: "https://api.deepseek.com"
   apiKey: ""
   model: "deepseek-chat"
-  # Anthropic 协议必填（OpenAI 兼容格式忽略该值）
-  maxTokens: 2048
+  # Anthropic 协议必填（OpenAI 兼容格式忽略该值）；思考与正文共用该预算，
+  # 思考模型给小了会出现"只有思考、没有正文"
+  maxTokens: 8192
   anthropicVersion: "2023-06-01"
   # bot 账号（与 stream.botUserIds 登记的 im_user.id 对应），必填
   botUserName: ""

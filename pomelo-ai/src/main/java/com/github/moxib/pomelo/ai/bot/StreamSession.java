@@ -21,8 +21,14 @@ import static com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.CONTE
 public final class StreamSession {
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamSession.class);
-  private static final int MAX_SEND_ATTEMPTS = 3;
+  // 重试窗口必须覆盖网关重连（约 2s 起，指数退避最长 5s）：3 次/600ms 在断连窗口里
+  // 会让进行中的整条流被丢弃（实测：每 15 分钟一次的网关抖动打断思考阶段的流）
+  private static final int MAX_SEND_ATTEMPTS = 12;
   private static final long RETRY_BASE_DELAY_MS = 200;
+  private static final long RETRY_MAX_DELAY_MS = 5_000;
+  /** 思考吃光预算、没有正文时的收尾文案（落库，用户能看到而不是静默中断） */
+  private static final String EMPTY_ANSWER_NOTICE =
+    "（模型只输出了思考过程，没有给出结论。可以把问题拆小一些，或稍后重试。）";
 
   /** 上行通道抽象（GatewayClient.request 的适配点，测试可替换） */
   public interface ChunkSender {
@@ -99,9 +105,15 @@ public final class StreamSession {
       enqueue(buildChunk(CONTENT_KIND_ANSWER_VALUE, answer, false, ""));
     }
     if (answerAll.length() == 0) {
-      // 纯思考流没有正文可落：服务端拒绝空 full_text，放弃 finish 让登记 TTL 清理
-      LOG.warn("流 {} 正文为空（纯思考/被截断），放弃 finish", streamId);
-      terminate("empty-answer");
+      // 正文为空通常是「思考把 max_tokens 吃光了」：直接放弃会让用户只看到思考区、
+      // 30s 后被前端标成「已中断」且不落库。落一条说明，让气泡正常收敛。
+      if (reasoning.isEmpty() && pendingReasoning.length() == 0) {
+        LOG.warn("流 {} 无任何内容（思考与正文均为空），放弃 finish", streamId);
+        terminate("empty-stream");
+        return;
+      }
+      LOG.warn("流 {} 正文为空（纯思考/被 max_tokens 截断），落说明消息", streamId);
+      enqueue(buildChunk(CONTENT_KIND_ANSWER_VALUE, "", true, EMPTY_ANSWER_NOTICE));
       return;
     }
     enqueue(buildChunk(CONTENT_KIND_ANSWER_VALUE, "", true, answerAll.toString()));
@@ -175,7 +187,9 @@ public final class StreamSession {
       terminate("send-failed");
       return Future.succeededFuture();
     }
-    long delay = RETRY_BASE_DELAY_MS * attempt;
+    long delay = Math.min(RETRY_MAX_DELAY_MS, RETRY_BASE_DELAY_MS * (1L << (attempt - 1)));
+    LOG.warn("流 {} 分片 seqNo={} 第 {} 次失败（{}），{}ms 后重试",
+      streamId, chunk.getSeqNo(), attempt, reason, delay);
     Future<Void> later = Future.future(p -> vertx.setTimer(delay, t -> p.complete()));
     return later.compose(v -> sendChunk(chunk, attempt + 1));
   }

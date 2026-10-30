@@ -34,7 +34,7 @@ public record AiConfig(
       ConfigHolder.getString("ai.apiKey", ""),
       ConfigHolder.getString("ai.model", ""),
       ConfigHolder.getString("ai.systemPrompt", "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"),
-      ConfigHolder.getInt("ai.maxTokens", 2048),
+      ConfigHolder.getInt("ai.maxTokens", 8192),
       ConfigHolder.getString("ai.anthropicVersion", "2023-06-01"),
       ConfigHolder.getInt("ai.historyTurns", 6),
       ConfigHolder.getInt("ai.batchIntervalMs", 150),

@@ -142,18 +142,32 @@ class StreamSessionTest {
   }
 
   @Test
-  @DisplayName("空正文放弃 finish：不发送 finish 分片且会话终止")
-  void emptyAnswerSkipsFinish() throws Exception {
+  @DisplayName("只有思考没有正文：照常发 finish，落一条说明（思考吃光 max_tokens 的场景）")
+  void reasoningOnlyFinishesWithNotice() throws Exception {
     RecordingSender sender = new RecordingSender();
-    AtomicBoolean terminated = new AtomicBoolean(false);
-    StreamSession session = newSession(sender, () -> terminated.set(true));
+    StreamSession session = newSession(sender, null);
 
     session.onDelta(CONTENT_KIND_REASONING_VALUE, "只有思考");
     session.finish();
 
+    await(() -> sender.sent.stream().anyMatch(StreamProto.StreamChunk::getFinish));
+    StreamProto.StreamChunk finish = sender.sent.stream()
+      .filter(StreamProto.StreamChunk::getFinish).findFirst().orElseThrow();
+    assertTrue(finish.getFullText().contains("只输出了思考过程"),
+      "应落说明文案而不是静默放弃：实际=" + finish.getFullText());
+  }
+
+  @Test
+  @DisplayName("思考与正文都为空：放弃 finish（没有可落库内容）")
+  void emptyStreamSkipsFinish() throws Exception {
+    RecordingSender sender = new RecordingSender();
+    AtomicBoolean terminated = new AtomicBoolean(false);
+    StreamSession session = newSession(sender, () -> terminated.set(true));
+
+    session.finish();
+
     await(terminated::get);
-    assertTrue(sender.sent.stream().noneMatch(StreamProto.StreamChunk::getFinish),
-      "空正文不应发 finish（服务端会拒绝）");
+    assertTrue(sender.sent.stream().noneMatch(StreamProto.StreamChunk::getFinish));
   }
 
   @Test

@@ -44,6 +44,9 @@ public class AiReplyService {
   private static final int REPLY_MSG_TYPE = MSG_TYPE_MARKDOWN_VALUE;
   /** 中断兜底文案：模型报错且已出内容为空时落这条，避免用户只看到一个空气泡 */
   private static final String FALLBACK_TEXT = "（AI 暂时不可用，请稍后重试）";
+  /** 思考吃光预算、没有正文时的收尾文案（与 bot 侧一致） */
+  private static final String EMPTY_ANSWER_NOTICE =
+    "（模型只输出了思考过程，没有给出结论。可以把问题拆小一些，或稍后重试。）";
 
   private final Vertx vertx;
   private final AiConfig config;
@@ -205,12 +208,13 @@ public class AiReplyService {
   /** 收尾：取 seq → 幂等落库（id/clientMsgId = stream_id）→ 清登记 → 记上下文 → 放锁 */
   private Future<Void> finish(long botId, long userId, long streamId, String userText,
                               String fullText, String outcome) {
-    if (fullText == null || fullText.isEmpty()) {
-      LOG.warn("服务端代答正文为空，不落库: streamId={}", streamId);
-      aiStateStore.releaseStreamSlot(userId);
-      metric("empty");
-      return Future.succeededFuture();
+    String text = fullText;
+    if (text == null || text.isEmpty()) {
+      // 思考把 max_tokens 吃光：落一条说明，避免用户只看到思考区然后被标「已中断」
+      LOG.warn("服务端代答正文为空（纯思考/被截断），落说明: streamId={}", streamId);
+      text = EMPTY_ANSWER_NOTICE;
     }
+    final String persistText = text;
     long now = System.currentTimeMillis();
     return seqClient.fetchNextSequence(userId)
       .compose(seq -> messageRepo.saveIdempotent(MessageRecord.builder()
@@ -219,14 +223,14 @@ public class AiReplyService {
         .recipientId(userId)
         .conversationId(MessageRecord.buildConversationId(botId, userId))
         .msgType(REPLY_MSG_TYPE)
-        .content(fullText)
+        .content(persistText)
         .seq(seq)
         .status(0)
         .createdAt(now)
         .clientMsgId(streamId)
         .build()))
       .compose(inserted -> streamStateStore.clear(streamId).otherwise(v -> null)
-        .compose(v -> aiStateStore.appendHistory(userId, userText, fullText, config.historyTurns()))
+        .compose(v -> aiStateStore.appendHistory(userId, userText, persistText, config.historyTurns()))
         .otherwise(v -> null)
         .onComplete(v -> {
           aiStateStore.releaseStreamSlot(userId);

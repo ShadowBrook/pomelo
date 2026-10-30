@@ -174,6 +174,7 @@ public final class GatewayClient {
         lastPongAt = System.currentTimeMillis();
         setupParser(s);
         s.closeHandler(v -> onDisconnected());
+        s.exceptionHandler(e -> LOG.warn("网关连接异常: {}", e.getMessage()));
         AuthProto.AuthReq auth = AuthProto.AuthReq.newBuilder()
           .setToken(token)
           .setDeviceId("pomelo-ai")
@@ -237,6 +238,8 @@ public final class GatewayClient {
 
   private void onDisconnected() {
     socket = null;
+    // 距上次 PONG 的时间是判断"心跳还活着但连接被对端/中间设备掐断"的关键证据
+    LOG.warn("网关连接断开（距上次 PONG {}ms）", System.currentTimeMillis() - lastPongAt);
     failPending("网关连接断开");
     stopHeartbeat();
     if (stopped.get()) {

@@ -263,6 +263,18 @@ class AiReplyServiceTest {
   }
 
   @Test
+  @DisplayName("思考吃光预算、正文为空：落说明消息而不是静默中断")
+  void emptyAnswerPersistsNotice() throws Exception {
+    ScriptedLlm llm = new ScriptedLlm().reasoning("想了很多但没结论");
+    service(llm).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    await(() -> !repo.saved.isEmpty());
+
+    MessageRecord record = repo.saved.get(0);
+    assertTrue(record.getContent().contains("只输出了思考过程"));
+    assertEquals(MSG_TYPE_MARKDOWN_VALUE, record.getMsgType());
+  }
+
+  @Test
   @DisplayName("在线判定：bot 在线时服务端不接管")
   void doesNotAnswerWhenBotOnline() throws Exception {
     AiConfig config = new AiConfig(true, "echo", "", "", "m", "",

@@ -46,7 +46,7 @@ public record AiBotConfig(
       ConfigHolder.getString("ai.apiKey", ""),
       ConfigHolder.getString("ai.model", "gpt-4o-mini"),
       ConfigHolder.getString("ai.systemPrompt", "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"),
-      ConfigHolder.getInt("ai.maxTokens", 2048),
+      ConfigHolder.getInt("ai.maxTokens", 8192),
       ConfigHolder.getString("ai.anthropicVersion", "2023-06-01"),
       ConfigHolder.getInt("ai.batchIntervalMs", 150),
       ConfigHolder.getInt("ai.maxConcurrentStreams", 8),
