@@ -119,7 +119,7 @@ class StreamServiceTest {
       return Future.succeededFuture(existingOnLookup);
     }
 
-    @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, int limit) { return Future.succeededFuture(List.of()); }
+    @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, long beforeId, int limit) { return Future.succeededFuture(List.of()); }
     @Override public Future<Map<Long, UserIdInfo>> findUserIdsByIds(List<Long> ids) { return Future.succeededFuture(Map.of()); }
   }
 

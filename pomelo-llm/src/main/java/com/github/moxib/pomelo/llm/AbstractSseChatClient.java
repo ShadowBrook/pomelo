@@ -29,7 +29,7 @@ public abstract class AbstractSseChatClient implements LlmClient {
   private static final Logger LOG = LoggerFactory.getLogger(AbstractSseChatClient.class);
 
   /** 整条流的最长存活时间：模型卡住/连接半开时兜底，避免会话永久 pending */
-  private static final long STREAM_TIMEOUT_MS = 180_000;
+  public static final long STREAM_TIMEOUT_MS = 180_000;
 
   protected final Vertx vertx;
   protected final String baseUrl;

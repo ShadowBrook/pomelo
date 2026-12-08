@@ -1,6 +1,7 @@
 package com.github.moxib.pomelo.logic.service;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.llm.AbstractSseChatClient;
 import com.github.moxib.pomelo.llm.LlmClientFactory;
 
 /**
@@ -26,6 +27,8 @@ public record AiConfig(
   long inflightTtlMs
 ) {
 
+  private static final long DEFAULT_INFLIGHT_TTL_MS = 240_000L;
+
   public static AiConfig fromConfig() {
     return new AiConfig(
       ConfigHolder.getBoolean("ai.serverFallback", true),
@@ -40,8 +43,10 @@ public record AiConfig(
       ConfigHolder.getInt("ai.batchIntervalMs", 150),
       // 每用户每日代答次数上限（0=不限）：服务端 key 计费，必须兜底防滥用
       ConfigHolder.getInt("ai.dailyQuota", 100),
-      // 单用户单流占用时长：超时自动释放，避免异常退出后该用户永久"生成中"
-      ConfigHolder.getLong("ai.inflightTtlMs", 120_000L));
+      // 单用户单流占用时长：超时自动释放，避免异常退出后该用户永久"生成中"。
+      // 必须长于模型整条流的最长存活时间：锁先于流过期，用户紧接着的提问会与上一条并行生成
+      Math.max(ConfigHolder.getLong("ai.inflightTtlMs", DEFAULT_INFLIGHT_TTL_MS),
+        AbstractSseChatClient.STREAM_TIMEOUT_MS + 60_000L));
   }
 
   /** 代答可用：显式开启，且非 echo 时必须配了 key（echo 无需凭据，用于本地验收） */

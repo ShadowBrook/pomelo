@@ -122,11 +122,14 @@ public class MediateManager {
    * 优雅下线。节点未知时直接返回当前路由表（不产生新版本）。
    */
   public Future<Router> unregister(String nodeId) {
-    if (nodes.remove(nodeId) != null) {
-      LOG.info("AllocSvr unregistered: nodeId={}", nodeId);
-      return regenerateAndPersist();
+    NodeInfo removed = nodes.remove(nodeId);
+    if (removed == null) {
+      return Future.succeededFuture(router);
     }
-    return Future.succeededFuture(router);
+    LOG.info("AllocSvr unregistered: nodeId={}", nodeId);
+    // 持久化失败时把节点放回：否则内存表里已没有它，之后没有任何事件会再触发这张路由表重排，
+    // 已下线节点的号段会一直留在路由表里
+    return regenerateAndPersist().recover(err -> restoreRemoved(Map.of(nodeId, removed), err));
   }
 
   /**
@@ -147,21 +150,31 @@ public class MediateManager {
    * @return Future，成功时 true=有节点被移除（路由表已变化并持久化）
    */
   public Future<Boolean> checkTimeouts(long nowMs) {
-    List<String> stale = new ArrayList<>();
+    Map<String, NodeInfo> stale = new HashMap<>();
     nodes.forEach((id, info) -> {
       if (nowMs - info.lastSeen > heartbeatTimeoutMs) {
-        stale.add(id);
+        stale.put(id, info);
       }
     });
     if (stale.isEmpty()) {
       return Future.succeededFuture(false);
     }
-    for (String id : stale) {
+    for (String id : stale.keySet()) {
       LOG.warn("AllocSvr heartbeat timeout, removing: nodeId={}", id);
       nodes.remove(id);
     }
     PomeloMetrics.counter("seqsvr.mediate.heartbeat.timeout.total").increment(stale.size());
-    return regenerateAndPersist().map(r -> true);
+    // 持久化失败时把节点放回：下一轮检查会再次判定超时并重试，
+    // 否则"上次心跳"已不在内存中，失联节点的号段会一直留在路由表里
+    return regenerateAndPersist()
+      .map(r -> true)
+      .recover(err -> restoreRemoved(stale, err).map(v -> false));
+  }
+
+  /** 把本次移除的节点放回内存表，并把原始失败返回给调用方；期间若节点已重新注册则保留新登记 */
+  private Future<Router> restoreRemoved(Map<String, NodeInfo> removed, Throwable cause) {
+    removed.forEach(nodes::putIfAbsent);
+    return Future.failedFuture(cause);
   }
 
   // ==================== 路由表生成 ====================

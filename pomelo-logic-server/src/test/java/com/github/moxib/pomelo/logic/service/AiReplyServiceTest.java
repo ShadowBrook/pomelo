@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -34,6 +36,7 @@ import static com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.CONTE
 import static com.github.moxib.pomelo.proto.stream.StreamProto.ContentKind.CONTENT_KIND_REASONING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -70,7 +73,7 @@ class AiReplyServiceTest {
     @Override public Future<MessageRecord> findById(long messageId) { return Future.succeededFuture(null); }
     @Override public Future<List<MessageRecord>> findByIds(long recipientId, List<Long> messageIds) { return Future.succeededFuture(List.of()); }
     @Override public Future<MessageRecord> findBySenderAndClientMsgId(long senderId, long clientMsgId) { return Future.succeededFuture(null); }
-    @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, int limit) { return Future.succeededFuture(List.of()); }
+    @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, long beforeId, int limit) { return Future.succeededFuture(List.of()); }
     @Override public Future<Map<Long, UserIdInfo>> findUserIdsByIds(List<Long> ids) { return Future.succeededFuture(Map.of()); }
   }
 
@@ -78,13 +81,18 @@ class AiReplyServiceTest {
   private static final class InMemoryAiStore implements AiStateStore {
     boolean quotaAvailable = true;
     boolean slotAvailable = true;
+    boolean historyFails;
     boolean slotReleased;
+    boolean wrongTokenRelease;
+    /** 当前持锁者；由测试预置成别的流即可模拟「上一条还在生成」 */
+    final AtomicReference<String> owner = new AtomicReference<>();
     final List<LlmMessage> history = new ArrayList<>();
     final List<String> appended = new CopyOnWriteArrayList<>();
+    private final AtomicInteger tokens = new AtomicInteger();
 
     @Override
     public Future<List<LlmMessage>> history(long userId, int maxTurns) {
-      return Future.succeededFuture(List.copyOf(history));
+      return historyFails ? Future.failedFuture("redis 不可用") : Future.succeededFuture(List.copyOf(history));
     }
 
     @Override
@@ -99,13 +107,23 @@ class AiReplyServiceTest {
     }
 
     @Override
-    public Future<Boolean> tryAcquireStreamSlot(long userId, long ttlMs) {
-      return Future.succeededFuture(slotAvailable);
+    public Future<String> tryAcquireStreamSlot(long userId, long ttlMs) {
+      if (!slotAvailable) {
+        return Future.succeededFuture(null);
+      }
+      String token = "slot-" + tokens.incrementAndGet();
+      owner.set(token);
+      return Future.succeededFuture(token);
     }
 
     @Override
-    public Future<Void> releaseStreamSlot(long userId) {
-      slotReleased = true;
+    public Future<Void> releaseStreamSlot(long userId, String token) {
+      // 与 Redis 的「值等于令牌才删」语义一致
+      if (owner.compareAndSet(token, null)) {
+        slotReleased = true;
+      } else if (owner.get() != null) {
+        wrongTokenRelease = true;
+      }
       return Future.succeededFuture();
     }
   }
@@ -224,6 +242,7 @@ class AiReplyServiceTest {
     // 上下文按「问→答」入档，且放锁
     assertEquals(List.of("你好→答案续写"), aiStore.appended);
     assertTrue(aiStore.slotReleased);
+    assertFalse(aiStore.wrongTokenRelease, "收尾必须用自己抢锁时的令牌释放");
   }
 
   @Test
@@ -249,6 +268,29 @@ class AiReplyServiceTest {
 
     assertTrue(chunks().get(0).getDelta().contains("上一条还在生成中"));
     assertTrue(repo.saved.isEmpty());
+  }
+
+  @Test
+  @DisplayName("已有流在生成时：不碰对方持有的单流锁，否则两条流会并行互相打乱")
+  void busyUserKeepsExistingLock() throws Exception {
+    aiStore.slotAvailable = false;
+    aiStore.owner.set("另一条流的令牌");
+    service(new ScriptedLlm().answer("不该出现")).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    await(() -> !pushed.isEmpty());
+
+    assertEquals("另一条流的令牌", aiStore.owner.get(), "没抢到锁的一方不能删除持有者的锁");
+    assertTrue(repo.saved.isEmpty());
+  }
+
+  @Test
+  @DisplayName("抢到锁后链路失败（读上下文报错）：释放自己的锁并记录 error")
+  void failureAfterAcquiringLockReleasesOwnLock() throws Exception {
+    aiStore.historyFails = true;
+    service(new ScriptedLlm().answer("不该出现")).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    await(() -> aiStore.slotReleased);
+
+    assertNull(aiStore.owner.get());
+    assertTrue(pushed.isEmpty(), "上下文都读不到时不应推送任何分片");
   }
 
   @Test

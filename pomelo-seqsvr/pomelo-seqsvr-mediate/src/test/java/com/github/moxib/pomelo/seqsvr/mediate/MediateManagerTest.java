@@ -293,4 +293,43 @@ class MediateManagerTest {
     assertSame(ok, m.getRouter(), "成功后内存路由应为本轮发布的路由");
     assertEquals(ok.getVersion(), store.saved.getVersion(), "成功路径必须先落盘");
   }
+
+  @Test
+  @DisplayName("心跳超时移除节点时持久化失败：失联节点不得丢失，Store 恢复后由下一轮检查重试移除")
+  void testTimeoutRemovalRetriedWhenPersistFails() throws Exception {
+    MediateManager fast = new MediateManager(store, new RangeId(0, MAX), 100);
+    fast.register(node("node-1")).result();
+    fast.register(node("node-2")).result();
+
+    store.failSave = true;
+    Thread.sleep(200);
+    assertTrue(fast.heartbeat("node-1", Collections.emptyMap()), "node-1 保持存活");
+
+    assertTrue(fast.checkTimeouts(System.currentTimeMillis()).failed(), "持久化失败时本次检查返回失败，路由表保持不变");
+    assertEquals(2, fast.getRouter().getNodeList().size(), "内存路由仍是移除前的两节点版本");
+    store.failSave = false;
+
+    assertTrue(fast.checkTimeouts(System.currentTimeMillis()).result(), "Store 恢复后必须重试移除失联节点");
+    assertEquals(1, fast.getRouter().getNodeList().size(), "失联节点不得继续留在路由表中");
+    assertEquals("node-1", fast.getRouter().getNodeList().get(0).getNodeId());
+    assertEquals(fast.getRouter().getVersion(), store.saved.getVersion());
+  }
+
+  @Test
+  @DisplayName("优雅下线持久化失败：节点不得从内存表丢失，否则其号段无人再触发重排")
+  void testUnregisterRetriedWhenPersistFails() throws Exception {
+    MediateManager fast = new MediateManager(store, new RangeId(0, MAX), 100);
+    fast.register(node("node-1")).result();
+    fast.register(node("node-2")).result();
+
+    store.failSave = true;
+    assertTrue(fast.unregister("node-2").failed(), "持久化失败时下线应返回失败");
+
+    store.failSave = false;
+    Thread.sleep(200);
+    assertTrue(fast.heartbeat("node-1", Collections.emptyMap()));
+    assertTrue(fast.checkTimeouts(System.currentTimeMillis()).result(), "已下线节点应作为失联节点被重试移除");
+    assertEquals(1, fast.getRouter().getNodeList().size(), "已下线节点不得继续留在路由表中");
+    assertEquals("node-1", fast.getRouter().getNodeList().get(0).getNodeId());
+  }
 }

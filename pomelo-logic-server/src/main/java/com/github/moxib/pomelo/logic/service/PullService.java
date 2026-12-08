@@ -63,10 +63,10 @@ public class PullService extends ServiceBase {
       long resolvedPeerId = peerId != null ? Long.parseLong(peerId) : 0;
 
       if (isHistoryPull) {
-        LOG.info("拉取会话历史: userId={}({}) peerId={}({}) beforeTime={} limit={}",
-          userId, resolvedUserId, peerId, resolvedPeerId, cursor, limit);
+        LOG.info("拉取会话历史: userId={}({}) peerId={}({}) beforeTime={} beforeId={} limit={}",
+          userId, resolvedUserId, peerId, resolvedPeerId, cursor, req.beforeId(), limit);
         String conversationId = MessageRecord.buildConversationId(resolvedUserId, resolvedPeerId);
-        return messageRepo.pullConversation(conversationId, cursor, limit)
+        return messageRepo.pullConversation(conversationId, cursor, req.beforeId(), limit)
             .compose(records -> sendPullResp(message, records, limit));
       } else {
         LOG.info("拉取离线消息: userId={}({}) sinceSeq={} limit={}",

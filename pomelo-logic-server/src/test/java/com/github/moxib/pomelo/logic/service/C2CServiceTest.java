@@ -71,7 +71,7 @@ class C2CServiceTest {
       @Override public Future<MessageRecord> findById(long messageId) { return Future.succeededFuture(null); }
       @Override public Future<List<MessageRecord>> findByIds(long recipientId, List<Long> messageIds) { return Future.succeededFuture(List.of()); }
       @Override public Future<MessageRecord> findBySenderAndClientMsgId(long senderId, long clientMsgId) { return Future.succeededFuture(null); }
-      @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, int limit) {
+      @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, long beforeId, int limit) {
         return Future.succeededFuture(List.of());
       }
       @Override public Future<Map<Long, UserIdInfo>> findUserIdsByIds(List<Long> ids) {

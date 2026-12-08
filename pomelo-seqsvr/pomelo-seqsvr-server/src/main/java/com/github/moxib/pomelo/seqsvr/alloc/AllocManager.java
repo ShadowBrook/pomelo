@@ -256,10 +256,33 @@ public class AllocManager {
       }
       state = AllocState.ERROR;
     } else if (state == AllocState.ERROR) {
-      // 租约恢复：重载持久化 max_seq（保证此前可能未落盘的已发序号被覆盖）后恢复服务
-      LOG.info("lease recovered: reloading max_seqs and resuming");
-      store.loadMaxSeqsData().onSuccess(this::onMaxSeqLoaded);
+      recoverFromLeaseExpiry();
     }
+  }
+
+  /**
+   * 租约恢复：只重载 max_seq，不改变号段归属。
+   * <p>
+   * 待激活号段保留原标记时刻——保护窗口从号段划来的那一刻算起，不因本节点失联而重置或跳过；
+   * 被移出路由、或尚未获得路由的节点也不会借恢复重新激活号段。
+   */
+  private void recoverFromLeaseExpiry() {
+    LOG.info("lease recovered: reloading max_seqs and resuming");
+    if (sectionMaxSeqs == null) {
+      // 尚未获得路由：没有已加载的 max_seq 可恢复，继续等待分配
+      state = AllocState.WAIT_ROUTE_TABLE;
+      return;
+    }
+    store.loadMaxSeqsData().onSuccess(maxSeqs -> {
+      // 取较大值：失联期间号段若已被其他节点推进则跟上，本节点已发但未落盘的序号也不回退
+      for (int i = 0; i < maxSeqs.length && i < sectionMaxSeqs.length; i++) {
+        sectionMaxSeqs[i] = Math.max(sectionMaxSeqs[i], maxSeqs[i]);
+        baseSectionMaxSeqs[i] = Math.max(baseSectionMaxSeqs[i], maxSeqs[i]);
+      }
+      // 不高于重载后起步值的 cur_seq 直接丢弃（改由惰性起步），高于的说明本节点已发号领先于 Store，保留
+      curSeqs.entrySet().removeIf(e -> e.getValue() <= baseSectionMaxSeqs[sectionIndex(e.getKey())]);
+      state = AllocState.INITED;
+    });
   }
 
   /**
@@ -336,13 +359,15 @@ public class AllocManager {
     this.cacheMyNode = newMyNode;
     this.router = newRouter;
 
-    // 首次获得路由（等待 Mediate 分配后）：直接加载 max_seq 并激活，无需 pending（初始分配无旧节点需等待）
-    if (state == AllocState.WAIT_ROUTE_TABLE || sectionMaxSeqs == null) {
+    // 进程启动后首次获得路由：本进程此前没有发过号，直接加载 max_seq 并激活，无需等待
+    if (sectionMaxSeqs == null) {
       store.loadMaxSeqsData().onSuccess(this::onMaxSeqLoaded);
       return;
     }
 
-    // 正常租约更新：新增号段标记 pending（延迟 leaseTimeout 生效，保证旧 AllocSvr 已停止服务）
+    // 新增号段一律标记 pending（延迟生效，保证旧 AllocSvr 已停止服务）。
+    // 被移出路由后重新分回的号段同样走这里：划走它时其他节点可能已在服务，
+    // 且未必已读到把它划走的路由表，立即激活会与其同时发号
     Set<Integer> added = new HashSet<>(newSections);
     added.removeAll(prevSections);
     long now = System.currentTimeMillis();
@@ -350,7 +375,11 @@ public class AllocManager {
       pendingSections.putIfAbsent(s, now);
     }
     if (!added.isEmpty()) {
-      LOG.info("sections marked pending (will activate in {}ms): {}", leaseTimeoutMs, added);
+      LOG.info("sections marked pending (will activate in {}ms): {}", pendingActivateDelayMs, added);
+    }
+    if (state == AllocState.WAIT_ROUTE_TABLE) {
+      // 重新分回：恢复为可服务状态，号段待保护窗口结束后激活
+      state = AllocState.INITED;
     }
   }
 

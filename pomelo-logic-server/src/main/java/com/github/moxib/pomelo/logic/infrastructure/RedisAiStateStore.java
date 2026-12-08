@@ -5,6 +5,7 @@ import io.vertx.core.Future;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.redis.client.Command;
+import io.vertx.redis.client.RedisConnection;
 import io.vertx.redis.client.Request;
 import io.vertx.redis.client.Response;
 
@@ -12,6 +13,8 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * {@link AiStateStore} 的 Redis 实现。键布局见接口注释。
@@ -23,6 +26,14 @@ public class RedisAiStateStore implements AiStateStore {
   private static final String QUOTA_PREFIX = "ai:quota:";
   private static final String INFLIGHT_PREFIX = "ai:inflight:";
 
+  /** 令牌匹配才删除：过期后被新流接管的锁不属于本流 */
+  private static final String RELEASE_LUA = """
+    if redis.call('GET', KEYS[1]) == ARGV[1] then
+      return redis.call('DEL', KEYS[1])
+    end
+    return 0
+    """;
+
   /** 上下文保留时长：一天没用就丢弃，避免长期占内存 */
   private static final long HISTORY_TTL_SECONDS = 86_400;
   /** 配额键保留两天（跨日边界读取不丢） */
@@ -30,10 +41,15 @@ public class RedisAiStateStore implements AiStateStore {
 
   private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
-  private final RedisFactory redis;
+  private final Supplier<RedisConnection> connections;
 
   public RedisAiStateStore(RedisFactory redis) {
-    this.redis = redis;
+    this(redis::getConnection);
+  }
+
+  /** 连接来源可注入：测试用真实 Redis 的直连，不依赖单例 RedisFactory */
+  RedisAiStateStore(Supplier<RedisConnection> connections) {
+    this.connections = connections;
   }
 
   @Override
@@ -92,16 +108,19 @@ public class RedisAiStateStore implements AiStateStore {
   }
 
   @Override
-  public Future<Boolean> tryAcquireStreamSlot(long userId, long ttlMs) {
+  public Future<String> tryAcquireStreamSlot(long userId, long ttlMs) {
     String key = INFLIGHT_PREFIX + userId;
-    return send(Request.cmd(Command.SET).arg(key).arg("1").arg("NX").arg("PX").arg(ttlMs))
-      .map(resp -> resp != null && "OK".equalsIgnoreCase(resp.toString()))
-      .otherwise(false);
+    String token = UUID.randomUUID().toString();
+    return send(Request.cmd(Command.SET).arg(key).arg(token).arg("NX").arg("PX").arg(ttlMs))
+      .map(resp -> resp != null && "OK".equalsIgnoreCase(resp.toString()) ? token : null)
+      .otherwise(v -> null);
   }
 
   @Override
-  public Future<Void> releaseStreamSlot(long userId) {
-    return send(Request.cmd(Command.DEL).arg(INFLIGHT_PREFIX + userId)).mapEmpty();
+  public Future<Void> releaseStreamSlot(long userId, String token) {
+    return send(Request.cmd(Command.EVAL).arg(RELEASE_LUA).arg("1")
+        .arg(INFLIGHT_PREFIX + userId).arg(token))
+      .mapEmpty();
   }
 
   private static JsonObject toJson(LlmMessage m) {
@@ -113,7 +132,7 @@ public class RedisAiStateStore implements AiStateStore {
   }
 
   private Future<Response> send(Request req) {
-    var conn = redis.getConnection();
+    RedisConnection conn = connections.get();
     if (conn == null) {
       return Future.failedFuture("Redis 未连接");
     }

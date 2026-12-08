@@ -36,7 +36,8 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PULL_REQ_
  * <p>
  * 生命周期：HTTP 登录换 token → TCP 连接 → AUTH（platform=unknown 槽位，不参与互踢）
  * → 离线补拉推进水位 → 30s 心跳（PONG 超时主动断开触发重连）。
- * 断线后指数退避（1s→30s 封顶）整轮重来（token 顺手换新，过期无感）。
+ * 断线后指数退避（2s→30s 封顶）整轮重来（token 顺手换新，过期无感）；
+ * 重连途中的登录/连接/认证任一步失败都继续退避重试，直到重新上线。
  * 上行业务请求走 request()；推送帧（messageId 为空，如 C2C_NOTIFY）回调 pushListener。
  */
 public final class GatewayClient {
@@ -57,9 +58,12 @@ public final class GatewayClient {
   private final Vertx vertx;
   private final AiBotConfig config;
   private final WebClient http;
+  private final NetClient client;
   private final Map<String, CompletableFuture<ImMessage>> pending = new ConcurrentHashMap<>();
   private final AtomicLong lastSeq = new AtomicLong(0);
   private final AtomicBoolean stopped = new AtomicBoolean(false);
+  /** 已有定时器在等待重连：断线回调与 start() 失败回调可能先后到达，只保留一条重连链路 */
+  private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
 
   private volatile PushListener pushListener = f -> {
   };
@@ -80,6 +84,13 @@ public final class GatewayClient {
       .setTrustAll(ssl && config.apiTrustAll())
       .setVerifyHost(!(ssl && config.apiTrustAll()))
       .setFollowRedirects(true));
+    this.client = vertx.createNetClient(new NetClientOptions()
+      .setSsl(config.gatewayTls())
+      // trustAll 只跳过证书链，不跳过主机名校验：容器内用 gateway 主机名连只签给
+      // pomelo.host 的证书时必须一并关闭（与 benchmark 客户端同一处理）
+      .setTrustAll(config.gatewayTls() && config.gatewayTrustAll())
+      .setHostnameVerificationAlgorithm(
+        config.gatewayTls() && !config.gatewayTrustAll() ? "HTTPS" : ""));
   }
 
   public void setPushListener(PushListener listener) {
@@ -115,6 +126,7 @@ public final class GatewayClient {
     if (s != null) {
       s.close();
     }
+    client.close();
   }
 
   /** 业务请求（RESP 按 messageId 关联回来）；未连接/未认证时直接失败 */
@@ -160,20 +172,17 @@ public final class GatewayClient {
 
   private Future<Void> connectAndAuth(String token, long userId) {
     selfId = userId;
-    // trustAll 只跳过证书链，不跳过主机名校验：容器内用 gateway 主机名连只签给
-    // pomelo.host 的证书时必须一并关闭（与 benchmark 客户端同一处理）
-    boolean tls = config.gatewayTls();
-    boolean trustAll = tls && config.gatewayTrustAll();
-    NetClient client = vertx.createNetClient(new NetClientOptions()
-      .setSsl(tls)
-      .setTrustAll(trustAll)
-      .setHostnameVerificationAlgorithm(tls && !trustAll ? "HTTPS" : ""));
     return client.connect(config.gatewayPort(), config.gatewayHost())
       .compose(s -> {
         socket = s;
         lastPongAt = System.currentTimeMillis();
         setupParser(s);
-        s.closeHandler(v -> onDisconnected());
+        // 旧连接的关闭事件晚到时不能当作当前连接断开
+        s.closeHandler(v -> {
+          if (socket == s) {
+            onDisconnected();
+          }
+        });
         s.exceptionHandler(e -> LOG.warn("网关连接异常: {}", e.getMessage()));
         AuthProto.AuthReq auth = AuthProto.AuthReq.newBuilder()
           .setToken(token)
@@ -190,6 +199,8 @@ public final class GatewayClient {
               return Future.failedFuture(new IllegalStateException("AUTH_RESP 解析失败", e));
             }
             if (authResp.getCode() != 0) {
+              // 网关只会在鉴权超时后才关闭未认证连接；这里主动关掉，立刻进入重连
+              s.close();
               return Future.failedFuture("认证被拒: " + authResp.getMessage());
             }
             return Future.succeededFuture();
@@ -242,14 +253,26 @@ public final class GatewayClient {
     LOG.warn("网关连接断开（距上次 PONG {}ms）", System.currentTimeMillis() - lastPongAt);
     failPending("网关连接断开");
     stopHeartbeat();
-    if (stopped.get()) {
+    scheduleReconnect();
+  }
+
+  private void scheduleReconnect() {
+    if (stopped.get() || !reconnectScheduled.compareAndSet(false, true)) {
       return;
     }
     int attempt = ++reconnectAttempts;
     long delay = Math.min(30_000L, 1000L << Math.min(attempt, 5));
     LOG.warn("网关断开，{}ms 后第 {} 次重连", delay, attempt);
-    vertx.setTimer(delay, t -> start()
-      .onFailure(e -> LOG.error("重连失败: {}", e.getMessage())));
+    vertx.setTimer(delay, t -> {
+      reconnectScheduled.set(false);
+      if (stopped.get()) {
+        return;
+      }
+      start().onFailure(e -> {
+        LOG.error("重连失败: {}", e.getMessage());
+        scheduleReconnect();
+      });
+    });
   }
 
   // ================================================================

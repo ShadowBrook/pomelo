@@ -104,33 +104,34 @@ public class AiReplyService {
         if (!ok) {
           LOG.info("AI 日配额已用尽: userId={} limit={}", userId, config.dailyQuota());
           metric("quota");
-          return releaseAndNotice(botId, userId, streamId,
+          return notice(botId, userId, streamId,
             "今日 AI 使用次数已用完（" + config.dailyQuota() + " 次/天），明天再来吧。");
         }
         return aiStateStore.tryAcquireStreamSlot(userId, config.inflightTtlMs())
-          .compose(slot -> {
-            if (!slot) {
+          .compose(token -> {
+            // 没抢到锁：锁属于正在生成的那条流，这里只告知、不释放
+            if (token == null) {
               LOG.info("该用户已有生成中的回复，跳过: userId={} streamId={}", userId, streamId);
               metric("busy");
-              return releaseAndNotice(botId, userId, streamId, "上一条还在生成中，请稍候再试。");
+              return notice(botId, userId, streamId, "上一条还在生成中，请稍候再试。");
             }
-            return generate(botId, userId, streamId, userText);
+            return generate(botId, userId, streamId, userText, token)
+              .onFailure(e -> aiStateStore.releaseStreamSlot(userId, token));
           });
       })
       .onFailure(e -> {
         LOG.error("服务端代答失败: userId={} streamId={}", userId, streamId, e);
-        aiStateStore.releaseStreamSlot(userId);
         metric("error");
       });
   }
 
-  private Future<Void> generate(long botId, long userId, long streamId, String userText) {
+  private Future<Void> generate(long botId, long userId, long streamId, String userText, String slotToken) {
     return aiStateStore.history(userId, config.historyTurns())
-      .compose(history -> startStream(botId, userId, streamId, userText, history));
+      .compose(history -> startStream(botId, userId, streamId, userText, slotToken, history));
   }
 
   private Future<Void> startStream(long botId, long userId, long streamId, String userText,
-                                   List<LlmMessage> history) {
+                                   String slotToken, List<LlmMessage> history) {
     StringBuilder pendingReasoning = new StringBuilder();
     StringBuilder pendingAnswer = new StringBuilder();
     StringBuilder answerAll = new StringBuilder();
@@ -177,7 +178,7 @@ public class AiReplyService {
       @Override
       public void onFinished() {
         flush.run();
-        finish(botId, userId, streamId, userText, answerAll.toString(), "ok")
+        finish(botId, userId, streamId, slotToken, userText, answerAll.toString(), "ok")
           .onComplete(ar -> promise.complete());
       }
 
@@ -186,7 +187,7 @@ public class AiReplyService {
         flush.run();
         LOG.warn("服务端代答模型报错: streamId={} {}", streamId, t.getMessage());
         String text = answerAll.isEmpty() ? FALLBACK_TEXT : answerAll.toString();
-        finish(botId, userId, streamId, userText, text, "model_error")
+        finish(botId, userId, streamId, slotToken, userText, text, "model_error")
           .onComplete(ar -> promise.complete());
       }
     });
@@ -194,11 +195,10 @@ public class AiReplyService {
   }
 
   /**
-   * 配额/并发占用的告知：不落库、只推一片正文——用户看得到原因，但不占用正式消息。
+   * 配额/并发的告知：不落库、只推一片正文——用户看得到原因，但不占用正式消息。
    * （与"限量提示算 AI 回复"区分：这类提示不该进入历史与上下文。）
    */
-  private Future<Void> releaseAndNotice(long botId, long userId, long streamId, String notice) {
-    aiStateStore.releaseStreamSlot(userId);
+  private Future<Void> notice(long botId, long userId, long streamId, String notice) {
     pushChunk(botId, userId, streamId, 0,
       StreamProto.ContentKind.CONTENT_KIND_ANSWER_VALUE, notice);
     // 清理登记：这条流不会再落库，避免 10 分钟后无谓过期
@@ -206,7 +206,7 @@ public class AiReplyService {
   }
 
   /** 收尾：取 seq → 幂等落库（id/clientMsgId = stream_id）→ 清登记 → 记上下文 → 放锁 */
-  private Future<Void> finish(long botId, long userId, long streamId, String userText,
+  private Future<Void> finish(long botId, long userId, long streamId, String slotToken, String userText,
                               String fullText, String outcome) {
     String text = fullText;
     if (text == null || text.isEmpty()) {
@@ -233,7 +233,7 @@ public class AiReplyService {
         .compose(v -> aiStateStore.appendHistory(userId, userText, persistText, config.historyTurns()))
         .otherwise(v -> null)
         .onComplete(v -> {
-          aiStateStore.releaseStreamSlot(userId);
+          aiStateStore.releaseStreamSlot(userId, slotToken);
           metric(outcome);
         }))
       .mapEmpty();

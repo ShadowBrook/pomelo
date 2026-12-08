@@ -13,8 +13,11 @@ import "common/common.proto";
 message PullReq {
     // 拉取数量限制
     int32 limit = 1;
-    // 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+    // 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
     int64 seq   = 2;
+    // 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+    // 0 = 不带（首页，或旧客户端只带时间游标）
+    int64 before_id = 3;
 }
 
 message PullResp {

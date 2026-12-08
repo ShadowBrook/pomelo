@@ -10,11 +10,12 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record PullRequest(
   long seq,
+  long beforeId,
   int limit,
   String userId,
   String peerId
 ) {
   public static PullRequest fromProto(PullProto.PullReq proto) {
-    return new PullRequest(proto.getSeq(), proto.getLimit(), null, null);
+    return new PullRequest(proto.getSeq(), proto.getBeforeId(), proto.getLimit(), null, null);
   }
 }
