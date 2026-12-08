@@ -12,6 +12,7 @@ import com.github.moxib.pomelo.proto.pull.PullProto;
 import com.github.moxib.pomelo.proto.group.GroupMgmtProto;
 import com.github.moxib.pomelo.proto.profile.ProfileProto;
 import com.github.moxib.pomelo.proto.relation.RelationProto;
+import com.github.moxib.pomelo.proto.stream.StreamProto;
 import com.github.moxib.pomelo.proto.upload.UploadProto;
 import com.google.protobuf.Message;
 import com.google.protobuf.Parser;
@@ -151,6 +152,11 @@ public class ProtobufCodec<T> implements MessageCodec<T> {
     // 用户资料
     registerProto(CommonProto.Cmd.CMD_PROFILE_UPDATE_REQ_VALUE, ProfileProto.ProfileUpdateReq.parser(), ProfileProto.ProfileUpdateReq.class);
     registerProto(CommonProto.Cmd.CMD_PROFILE_UPDATE_RESP_VALUE, ProfileProto.ProfileUpdateResp.parser(), ProfileProto.ProfileUpdateResp.class);
+
+    // LLM 流式回复
+    registerProto(CommonProto.Cmd.CMD_STREAM_PUBLISH_REQ_VALUE, StreamProto.StreamPublishReq.parser(), StreamProto.StreamPublishReq.class);
+    registerProto(CommonProto.Cmd.CMD_STREAM_PUBLISH_RESP_VALUE, StreamProto.StreamPublishResp.parser(), StreamProto.StreamPublishResp.class);
+    registerProto(CommonProto.Cmd.CMD_STREAM_NOTIFY_VALUE, StreamProto.StreamChunk.parser(), StreamProto.StreamChunk.class);
   }
 
   /**

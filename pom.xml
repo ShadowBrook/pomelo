@@ -15,6 +15,8 @@
     <module>pomelo-logic-server</module>
     <module>pomelo-seqsvr</module>
     <module>pomelo-benchmark</module>
+    <module>pomelo-llm</module>
+    <module>pomelo-ai</module>
   </modules>
 
   <properties>
@@ -28,6 +30,8 @@
     <exec-maven-plugin.version>3.0.0</exec-maven-plugin.version>
 
     <vertx.version>5.1.5</vertx.version>
+    <!-- 与 vertx 5.1.5 所用的 netty 4.2.x 对齐（io_uring 原生包版本必须一致），升级 vertx 时同步核对 -->
+    <netty.version>4.2.16.Final</netty.version>
     <!-- 与 vertx-micrometer-metrics 5.1.5 自带的 micrometer 版本对齐 -->
     <micrometer.version>1.16.6</micrometer.version>
     <junit-jupiter.version>5.9.1</junit-jupiter.version>
@@ -45,6 +49,21 @@
         <scope>import</scope>
       </dependency>
 
+      <!-- Netty io_uring 原生传输：Linux（内核 5.1+）上经 preferNativeTransport 自动启用，
+           x86_64 / aarch64 双分类器匹配 jib.architecture 产出的镜像架构 -->
+      <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-transport-native-io_uring</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-x86_64</classifier>
+      </dependency>
+      <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-transport-native-io_uring</artifactId>
+        <version>${netty.version}</version>
+        <classifier>linux-aarch_64</classifier>
+      </dependency>
+
       <!-- 子模块互相依赖 -->
       <dependency>
         <groupId>com.github.moxib</groupId>
@@ -59,6 +78,11 @@
       <dependency>
         <groupId>com.github.moxib</groupId>
         <artifactId>pomelo-logic-server</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.moxib</groupId>
+        <artifactId>pomelo-llm</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -186,9 +210,44 @@
                 </platform>
               </platforms>
             </from>
+            <!-- 镜像只带暂存目录里的 config.yaml（由下方 stage-jib-conf 生成）；
+                 conf/ 下的 *.env 与 tls/ 是密钥，部署时经 env_file / 卷挂载注入，不得进镜像 -->
+            <extraDirectories>
+              <paths>
+                <path>
+                  <from>${project.build.directory}/jib-conf</from>
+                  <into>/app/conf</into>
+                </path>
+              </paths>
+            </extraDirectories>
           </configuration>
         </plugin>
       </plugins>
     </pluginManagement>
+    <plugins>
+      <plugin>
+        <artifactId>maven-resources-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>stage-jib-conf</id>
+            <phase>initialize</phase>
+            <goals>
+              <goal>copy-resources</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${project.build.directory}/jib-conf</outputDirectory>
+              <resources>
+                <resource>
+                  <directory>${maven.multiModuleProjectDirectory}/conf</directory>
+                  <includes>
+                    <include>config.yaml</include>
+                  </includes>
+                </resource>
+              </resources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 </project>

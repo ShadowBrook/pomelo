@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.logic.service;
 
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
+import com.github.moxib.pomelo.logic.infrastructure.InMemoryStreamStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.MessageRepository;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
 import com.github.moxib.pomelo.logic.model.UserIdInfo;
@@ -70,7 +71,7 @@ class C2CServiceTest {
       @Override public Future<MessageRecord> findById(long messageId) { return Future.succeededFuture(null); }
       @Override public Future<List<MessageRecord>> findByIds(long recipientId, List<Long> messageIds) { return Future.succeededFuture(List.of()); }
       @Override public Future<MessageRecord> findBySenderAndClientMsgId(long senderId, long clientMsgId) { return Future.succeededFuture(null); }
-      @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, int limit) {
+      @Override public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, long beforeId, int limit) {
         return Future.succeededFuture(List.of());
       }
       @Override public Future<Map<Long, UserIdInfo>> findUserIdsByIds(List<Long> ids) {
@@ -210,5 +211,74 @@ class C2CServiceTest {
       assertEquals(42L, notify.getSeq());
       assertNotEquals(0L, notify.getMessageId(), "notify 应携带服务端雪花消息 ID");
     }
+  }
+
+  @Test
+  @DisplayName("收件人是 bot 时 notify 预下发 stream_id，普通收件人不携带")
+  void notifyCarriesStreamIdOnlyForBotRecipient() throws Exception {
+    SeqClientService seqClient = new SeqClientService(vertx) {
+      @Override
+      public Future<Long> fetchNextSequence(long id) { return Future.succeededFuture(42L); }
+    };
+
+    InMemoryStreamStateStore stateStore = new InMemoryStreamStateStore();
+    StreamService streamService = new StreamService(new PushRouter(vertx), stubRepo(), seqClient,
+      new SnowflakeIdGenerator(1), stateStore,
+      new StreamConfig(Set.of(200L), 64 * 1024, 256 * 1024, 600_000));
+
+    // 用户 100 → bot 200：notify ext 应携带预下发的 stream_id（bot 依此上行分片）
+    AtomicReference<ChatProto.C2CNotify> botNotify = new AtomicReference<>();
+    PushRouter capturing = new PushRouter(vertx) {
+      private final CountDownLatch two = new CountDownLatch(2);
+
+      @Override
+      public void push(PushEnvelope env) {
+        try {
+          ChatProto.C2CNotify notify = ChatProto.C2CNotify.parseFrom(env.getBody());
+          botNotify.accumulateAndGet(notify, (oldOne, newOne) -> newOne);
+          two.countDown();
+        } catch (Exception ignored) {
+        }
+      }
+    };
+    C2CService capturingBotService = new C2CService(capturing, stubRepo(), seqClient,
+      new SnowflakeIdGenerator(1), (msgType, content) -> content, streamService);
+    CountDownLatch done = new CountDownLatch(1);
+    capturingBotService.process(pbC2CReq(100L, 200L, 1, "你好")).onComplete(ar -> done.countDown());
+    assertTrue(done.await(10, TimeUnit.SECONDS));
+
+    ChatProto.C2CNotify notify = botNotify.get();
+    assertNotNull(notify, "应捕获到 notify");
+    assertTrue(notify.getMessage().containsExt("stream_id"), "发往 bot 的 notify 应携带 stream_id");
+    long streamId = Long.parseLong(notify.getMessage().getExtOrThrow("stream_id"));
+    assertTrue(streamId > 0);
+
+    var expectation = stateStore.get(streamId)
+      .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertNotNull(expectation, "stream_id 应已在预期表登记");
+    assertEquals(200L, expectation.botId());
+    assertEquals(100L, expectation.recipientId());
+
+    // 用户 100 → 普通用户 300：notify 不应携带 stream_id
+    StreamService plainStreamService = new StreamService(new PushRouter(vertx), stubRepo(), seqClient,
+      new SnowflakeIdGenerator(1), new InMemoryStreamStateStore(),
+      new StreamConfig(Set.of(200L), 64 * 1024, 256 * 1024, 600_000));
+    AtomicReference<ChatProto.C2CNotify> plainNotify = new AtomicReference<>();
+    PushRouter plainCapturing = new PushRouter(vertx) {
+      @Override
+      public void push(PushEnvelope env) {
+        try {
+          plainNotify.set(ChatProto.C2CNotify.parseFrom(env.getBody()));
+        } catch (Exception ignored) {
+        }
+      }
+    };
+    C2CService plainService = new C2CService(plainCapturing, stubRepo(), seqClient,
+      new SnowflakeIdGenerator(1), (msgType, content) -> content, plainStreamService);
+    CountDownLatch done2 = new CountDownLatch(1);
+    plainService.process(pbC2CReq(100L, 300L, 1, "hi")).onComplete(ar -> done2.countDown());
+    assertTrue(done2.await(10, TimeUnit.SECONDS));
+    assertNotNull(plainNotify.get());
+    assertFalse(plainNotify.get().getMessage().containsExt("stream_id"), "普通收件人不应携带 stream_id");
   }
 }

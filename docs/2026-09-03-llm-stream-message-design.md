@@ -1,7 +1,7 @@
 # LLM 流式回复（打字机效果）消息方案
 
 > 日期：2026-09-03
-> 状态：草案（待评审）
+> 状态：实施中（阶段一服务端通路、阶段二 pomelo-web 前端已落地，见文末「实施记录」；阶段三 bot 联调待做）
 > 范围：Pomelo 服务端 + pomelo-web 前端 SDK
 
 ## 一、背景与目标
@@ -36,7 +36,7 @@ snowflake.nextId()                          // 服务端消息 id
   → publishC2CNotify(record)                // 组 PB/JSON push，PushRouter.push
 ```
 
-推送按收件人 codec 组包（PB `C2CNotify` / JSON），`content` 还会过
+推送按收件人组包（PB `C2CNotify`，JSON codec 已移除），`content` 还会过
 `mediaUrlSigner.signContent(...)` 做媒体签名（文本原样返回）。整段逻辑是
 **"落一条 → 推一条"**，天然没有"推一半"的中间态。
 
@@ -113,17 +113,18 @@ message StreamPublishReq {
 }
 ```
 
-`common.proto` 的 `Cmd` 增加（取 0x00B0 段，避开已用的 0x00A0/0x00A1，且 < 256
-满足 `ProtobufCodec` 的 Parser[256] 约束）：
+`common.proto` 的 `Cmd` 增加（0xB0 段已被音视频通话占用，实际落位 **0xD0 段**，
+避开 UPLOAD 0xA0 / CALL 0xB0 / PROFILE 0xC0，且 < 256 满足 `ProtobufCodec` 的
+Parser[256] 约束）：
 
 ```proto
-CMD_STREAM_PUBLISH_REQ  = 0x00B0; // bot C→S 上行分片 / 收尾
-CMD_STREAM_NOTIFY       = 0x00B1; // S→C 分片推送（目标用户）
+CMD_STREAM_PUBLISH_REQ  = 0x00D0; // bot C→S 上行分片 / 收尾
+CMD_STREAM_PUBLISH_RESP = 0x00D1; // S→C bot 上行处理响应（受理确认 / 落库结果）
+CMD_STREAM_NOTIFY       = 0x00D2; // S→C 分片推送（目标用户）
 ```
 
-> PB 与 JSON 双 codec 都要支持：服务端按收件人 codec 组包（复用
-> `routeTable.resolveCodec` 模式）；pomelo-web 走 JSON codec，改动是类型层。
-> 改完执行 `./mvnw protobuf:compile`，涉及 JS 端 PB 镜像时再跑
+> 后端 JSON codec 已移除（2026-09-03 remove-json-codec-plan），推送一律按
+> Protobuf 组包。改完执行 `./mvnw protobuf:compile`，涉及 JS 端 PB 镜像时再跑
 > `cd src/test/resources && npm run proto`。
 
 ### 5.2 生成端（LLM bot）接入形态
@@ -250,23 +251,53 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
 ## 八、分阶段实施计划
 
 ### 阶段一：协议 + 服务端通路（P0，打通分片通道）
-- [ ] `stream/stream.proto` 新文件；`Cmd` 加 0x00B0/0x00B1；`./mvnw protobuf:compile`
-- [ ] `ProtobufCodec` 注册新 cmd；`MessageDispatcher.registerDefaultHandlers`
-- [ ] `StreamService`：finish=false 只 push（PB/JSON 双组包）；finish=true 走
-      `fetchNextSequence + save`（复用 `MessageServiceImpl.buildConversationId`）
-- [ ] bot 上行处理：`CMD_STREAM_PUBLISH_REQ` handler，鉴权（仅 bot）
-- [ ] 单测：push 不落库 / finish 恰落一条且带有效 seq / 离线只落库不推
+- [x] `stream/stream.proto` 新文件；`Cmd` 落位 0x00D0~0x00D2；`./mvnw protobuf:compile`
+- [x] `ProtobufCodec` 注册新 cmd；`MessageDispatcher.cmdToAddress` 增加 `logic.stream`
+- [x] `StreamService`：finish=false 只 push（Protobuf 组包）；finish=true 走
+      `fetchNextSequence + saveIdempotent`（复用 `MessageRecord.buildConversationId`）
+- [x] bot 上行处理：`CMD_STREAM_PUBLISH_REQ` handler，双重校验（白名单 + 预期流登记）
+- [x] 单测：push 不落库 / finish 恰落一条且带有效 seq / 离线只落库不推
 
 ### 阶段二：pomelo-web 客户端（P0，打字机可见）
-- [ ] SDK 增加 `STREAM_NOTIFY` 分支与 `'stream'` 事件（含乱序/重发校验）
-- [ ] store 流式气泡 + 升级逻辑 + ack；`useIMClient` 桥接
-- [ ] MessageBubble streaming 光标；MessageList 跟随滚动
-- [ ] vitest：分片聚合、同 id 升级、断线后 pull 收敛
+- [x] SDK 增加 `STREAM_NOTIFY` 分支与 `'stream'` 事件（含乱序/重发校验）
+- [x] store 流式气泡 + 升级逻辑 + ack；`useIMClient` 桥接
+- [x] MessageBubble streaming 光标；MessageList 跟随滚动
+- [x] vitest：分片聚合、同 id 升级、断线后 pull 收敛
+
+（2026-10-29 实施，pomelo-web `feat/llm-stream` 0a5feda，与草案的差异见文末「实施记录」阶段二节）
 
 ### 阶段三：bot 端 + 联调（P0→P1）
-- [ ] 一个 mock LLM bot（用现有 C2C 收用户消息，把文本按 chunk 上报）
-- [ ] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
-- [ ] 断连/重连、离线补拉、历史一致性场景验证
+- [x] 一个 mock LLM bot（用现有 C2C 收用户消息，把文本按 chunk 上报）
+      ——pomelo-ai 模块 `provider=echo`（635f0c3）：TCP 网关接入（AUTH/心跳/重连/
+      离线水位）+ StreamSession 合批上行 + finish 收尾；传输用 TCP 而非草案的 WS
+      （bot 是服务端进程，与 benchmark 同路子；帧格式相同）。配置统一走
+      `ConfigHolder` + `conf/config.yaml` 的 `ai:` 段（`POMELO_AI_*` 环境变量覆盖，
+      驼峰路径按下划线形态：`POMELO_AI_BOT_USER_NAME → ai.botUserName`）。
+      **模型接入按协议格式而非供应商划分**（`ai.format`）：
+      `openai`＝OpenAI 兼容 `/chat/completions` + Bearer（DeepSeek / GLM / Moonshot /
+      通义等），`anthropic`＝Messages `/messages` + x-api-key（Claude）；
+      换供应商只改 `ai.baseUrl` / `ai.model` / `ai.apiKey`。流式解析统一走
+      SSE 行切分（字节级，跨 chunk 不坏中文）→ 协议解析器（`reasoning_content`/
+      `reasoning`→思考，`text_delta`/`thinking_delta`→正文/思考）。多轮记忆：进程内每用户最近
+      `ai.historyTurns` 轮（默认 6，0 关闭），仅正常完成的回复入档（中断/出错的
+      半截答案不污染上下文）。容器形态：`pomelo-ai` 已纳入 docker-compose
+      （`scripts/ai-bootstrap.sh` 一键注册 bot + 写 `conf/ai.env` + 白名单 + 重建）
+- [x] 端到端：浏览器 → 服务端 → mock bot → 服务端 → 浏览器的打字机链路
+      ——2026-10-29 本地 compose 栈验证通过（`POMELO_STACK_SMOKE=1` +
+      `StackSmokeIT`：临时用户注册→网关认证→C2C 给 bot→收到思考/正文分片且
+      seq_no 严格递增；DB 断言收尾落库 msg_type=10(MARKDOWN)、seq 有效）；
+      pomelo-web 侧打字机/思考折叠区此前已单测覆盖，浏览器实机联调待做
+- [x] 服务端代答（2026-10-29）：AI 账号没有在线会话时由 logic-server 自己调模型
+      完成流式回复，bot 进程停着/升级中也照常可聊。以「投递瞬间是否已有路由」为唯一
+      开关与 bot 路径互斥；复用预下发 stream_id（分片直推、收尾落库后清登记，bot 恢复
+      后上行同流会拿到 NOT_FOUND 而停手，幂等不双发）。思考分片瞬态不落库（与 bot
+      模式一致）；按用户「日配额 ai.dailyQuota + 单流占位 ai.inflightTtlMs」限流
+      （服务端 key 计费）；多轮上下文与配额/占位都放 Redis（多实例一致）。
+      本地实测：停 pomelo-ai 容器后仍收到流式回复并落库（echo 与 anthropic 各一轮），
+      重启后回落到 bot 路径且代答计数不增
+- [ ] 断连/重连、离线补拉、历史一致性场景验证（bot 心跳重连已实测；bot 停机瞬间的
+      在途流不会自动转代答——代答判定发生在消息投递时，该窗口内的消息由 bot 收尾或
+      30s 看门狗标中断，属已知边界）
 
 ## 九、开放问题
 
@@ -278,3 +309,98 @@ LLM bot 若作为**群成员**：下行分片镜像到 `CMD_STREAM_*` 的群版�
    用户看到的就是 bot 自己发的正式消息，沿用 C2C 的送达回执即可，不额外加。
 4. 打字机节奏由谁控制：后端按 LLM 原始 token 节奏推（推荐，前端零节流最平滑），
    还是前端节流？取决于后续真实 LLM 的平均 token 速率，留到联调定。
+
+## 十、实施记录（2026-10-13，分支 feat/llm-stream）
+
+阶段一（协议 + 服务端通路）已落地，与草案的差异与落点如下：
+
+| 项 | 草案 | 实际实施 |
+|---|------|---------|
+| Cmd 段位 | 0x00B0/0x00B1 | **0x00D0/0x00D1/0x00D2**（0xB0 段已被 CALL 占用），新增 `CMD_STREAM_PUBLISH_RESP` 承载逐片受理与收尾结果 |
+| 推送组包 | PB/JSON 双组包 | Protobuf 单组包（JSON codec 已移除） |
+| 会话归属校验 | `conversation_id` 上行携带 + 校验存在 | 改为**预期流登记**：C2CService 投递给 bot 时预分配 `stream_id` 并在 Redis 登记绑定 `(botId, recipientId)`（`stream:expect:{id}`，TTL `stream.expectTtlMs`），经 `C2CNotify.message.ext["stream_id"]` 下发；上行按 stream_id 校验绑定，比会话串更强（bot 只能对 pomelo 亲自签发的流上行），且天然保证"一条 C2C 至多一条流" |
+| finish 幂等 | save 失败回 error_code，bot 重试 | `client_msg_id = stream_id` + `saveIdempotent`（`ON CONFLICT DO NOTHING` 不指定冲突目标，主键与幂等键冲突均跳过）；重试命中后查回原消息回填原 seq。seq 取号/落库失败时登记不消费，bot 可安全重试 |
+| 限流 | delta 累计硬上限 + 频率限制 | 单分片 `stream.maxChunkBytes`（64KB）+ 单流累计 `stream.maxStreamBytes`（256KB，Redis Lua 原子累计并续期 TTL），超限即**整条流作废**（登记清理，后续 finish 一并 NOT_FOUND）。分片频率限制未做（bot 为白名单第一方账号，威胁模型按"防 bug 死循环"而非"防恶意"） |
+| 转推内容 | 透传 chunk | 服务端**重建** StreamNotify：senderId 用会话身份、created_at 用服务器时间，ext 不回显（防伪造/防放大） |
+| 鉴权 | 仅 bot 账号可发 | `stream.botUserIds` 配置白名单（逗号分隔，空=整条通道关闭）+ 预期流归属双重校验；未认证连接被网关既有逻辑拦截 |
+
+服务端落点：
+
+- `pomelo-common`：`stream/stream.proto`（StreamChunk / StreamPublishReq / StreamPublishResp）、
+  `common.proto` Cmd 0xD0 段、`ProtobufCodec` 注册
+- `pomelo-gateway`：`MessageDispatcher.cmdToAddress` → `logic.stream`
+- `pomelo-logic-server`：`StreamService`（prepareStream / 分片转推 / 收尾落库）、`StreamConfig`、
+  `StreamStateStore` + `RedisStreamStateStore`（Lua 原子累计）、`StreamPublishRequest` DTO、
+  `MessageRepository.saveIdempotent`、`C2CService` 预下发 stream_id、`LogicVerticle` 接线
+- 配置：`conf/config.yaml` `stream:` 段（`POMELO_STREAM_*` 环境变量可覆盖）
+- 指标：`im.stream.publish.latency{type}` / `im.stream.publish.total{type,result}`
+
+群聊（C2G）延伸仍按草案第七节留待二期。阶段三（mock bot + 端到端联调）在本仓库后续分支进行。
+
+## 十一、实施记录（2026-10-29，pomelo-web `feat/llm-stream` 0a5feda）
+
+阶段二（pomelo-web 前端）已落地，与草案 §5.4 的差异与落点如下：
+
+| 项 | 草案 | 实际实施 |
+|---|------|---------|
+| finish 感知 | finish=true 分片推送携带 full_text，前端就地覆盖收尾 | **finish 分片服务端不转发**（阶段一实施记录已注明：只落库），前端改为**静默收敛**：最后一片静默 1.2s 后按指数退避 PULL（1.2s→2.4s→4.8s→9.6s→19.2s，最多 5 次）拉收尾正式消息，拉到同 id（= stream_id）即停；重连后 AUTH 离线同步兜底 |
+| 收尾 ACK | finish 时手动并发一次 RECEIVED ack | 正式消息经 PULL → `_onMessageReceived` 路径**自动进既有 batch ACK**，无需专门处理 |
+| 乱序处理 | seq_no 排序 + 丢片重传/整段重打 | seq_no ≤ 已应用序号直接丢弃（重复/回放）；跳片照常追加（无重传机制，最终以正式消息全文覆盖兜底） |
+| 中断判定 | finish_reason != stop 或断连 | finish_reason 不到达客户端；断连（connectionChange disconnected）+ **30s 分片看门狗**（bot 死了收不了尾）标注「已中断」，保留已出内容，升级通道保留 |
+
+前端落点：
+
+- `sdk/types.ts`：`Cmd.CMD_STREAM_NOTIFY = 0x00D2`、`StreamChunk` 事件类型、`IMClientEvents.stream`
+- `sdk/client.ts`：独立 dispatch 分支（不进 `_onMessageReceived` 的去重/水位/ACK 语义）；
+  `streamSeqs` 活跃流表（去重 + 收敛状态）；`_onStreamQuiet` 退避 pull；
+  `_onMessageReceived` 命中 stream_id 时摘表并停拉；断连清理
+- `stores/useChatStore.ts`：`ChatMessage.streaming/streamInterrupted`；`onStreamChunk`
+  首片建气泡（bot 会话名下，纯 append，不触发未读/预览）；`onIncomingMessage` /
+  `addMessage` / `loadMoreHistory` / `openConversation` 四处**同 id 原地升级**
+  （全文覆盖 + 补 seq + 摘标记）；`markStreamingInterrupted`；30s 看门狗
+- `hooks/useIMClient.ts`：`'stream'` → `onStreamChunk` 桥接；断连 → `markStreamingInterrupted`
+- `components/MessageBubble`：流式光标（`.stream-cursor`，reduced-motion 降级）+「已中断」标注；
+  `components/MessageList`：自动滚底依赖追加流式内容长度
+- vitest 13 例：分片归一化（int64 字符串保全）/去重/乱序、静默退避 pull 与拉到即停、
+  气泡生命周期（建泡/升级/中断/看门狗/迟到分片/空串全文不回退）
+
+打字机节奏：前端零节流（草案开放问题 4 按 LLM 原始 token 节奏推的推荐项），
+mock bot（阶段三）按 100~200ms/片合批即可。
+
+## 十二、协议扩展（2026-10-29，思考内容与 markdown 正文）
+
+为 LLM 思考链与 markdown 正文铺通路，`StreamChunk` 新增两个字段
+（pomelo `9489be8` + pomelo-web `e3ed283`；安卓按「暂缓」决策不跟进）：
+
+| 字段 | 取值 | 语义 |
+|------|------|------|
+| `kind` (enum ContentKind) | 0=ANSWER / 1=REASONING | 本片 delta 属于正文还是思考过程。proto3 缺省 0=正文：旧 bot 不设值行为不变。思考片同样瞬态转推、计入同一限流口径；seq_no 全流单调，思考/正文穿插共用一条序列，客户端去重逻辑不变 |
+| `msg_type` (int32) | common.MsgType（1=TEXT / 10=MARKDOWN） | 正文格式，一条流一个值、随分片透传；收尾按它落库（白名单 {TEXT, MARKDOWN} 外回退 TEXT，防误传媒体类型）。0 视为 TEXT（proto3 缺省）。`common.proto` MsgType 新增 `MSG_TYPE_MARKDOWN = 10`，不认识的端按纯文本降级 |
+
+决策记录：
+
+1. **格式/种类是协议属性，不做内容嗅探**。启发式 markdown 检测误判率高且不稳定
+   （`#注释`、`*乘号`、省略号列表都会触发）；`<think>` 文本内标记要维护跨分片
+   状态机且不适用无标签模型（o 系列）。bot 侧从 LLM API 逐 token 拿到的来源
+   字段（DeepSeek `reasoning_content`、Claude `thinking_delta`、Gemini
+   `thought=true`）天然就是权威标注，搬运时声明即可。
+2. **思考内容不落库**。`full_text` 只含正文，正式消息无思考区；前端瞬态
+   reasoning 在升级时清除，与 pull 回来的正式消息一致。留痕（ext 持久化）留待二期。
+   纯思考流（`full_text` 为空）finish 被服务端拒绝（BAD_REQUEST），不落空消息。
+3. **bot 通道整体 markdown 化，纯文本无损兼容**。渲染管线对 MARKDOWN 走
+   react-markdown + remark-gfm + remark-breaks（聊天单换行 = `<br>`）；
+   纯文本是 markdown 子集，配置 breaks 后渲染几乎无损，因此 bot 一律声明
+   MARKDOWN 即可，前端不做格式判断。用户自己发的消息保持 TEXT 纯文本渲染。
+   安全上不挂 rehype-raw，raw HTML 一律转义。
+4. **markdown 流式渲染 = 整段重解析**。逐片增量解析不可行（块级语法）；流式期间
+   对临时副本补闭合 ``` 围栏 + 追加不可见哨兵光标（渲染树替换为闪烁 span），
+   不污染 store 原文；中间态允许不完美，收尾全文落地即收敛。
+5. **思考折叠区兼作 typing 指示**。reasoning 阶段可能数十秒无正文分片，
+   「思考中…」折叠区（首片正文到达后收起为「已思考 N 秒」）即设计草案
+   开放问题 2 的落点。
+
+服务端落点：`StreamPublishRequest` DTO +`kind`/`msgType`、`StreamService`
+pushDelta 重建透传、finishStream 按 msg_type 落库 + 空 full_text 拒绝；
+前端落点：`MarkdownBody`/`ThinkingBlock` 组件、store kind 分流、测试 +8
+（服务端 +3 / 前端 +5）。mock bot（阶段三）上行时按模型来源字段填 `kind`、
+按输出格式声明 `msg_type`。

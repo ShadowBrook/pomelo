@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -261,5 +262,136 @@ class AllocManagerLeaseTest {
     assertFalse(m.getPendingSections().containsKey(1), "到期后不应再 pending");
     assertTrue(m.getActiveSections().contains(1), "到期后应服务新号段");
     assertTrue(m.fetchNextSequence(SECTION, 0).getSeq() > 0, "激活后应能发号");
+  }
+
+  // ==================== 号段划回与租约恢复不得绕过保护窗口 ====================
+
+  /** Mediate 模式节点（等待分配，不自举），短租约让保护窗口只有 1.2s */
+  private AllocManager waitingAlloc(String nodeId) throws Exception {
+    RouterNode myNode = new RouterNode(nodeId, "127.0.0.1", 0, List.of());
+    AllocManager m = new AllocManager(store, new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE), myNode,
+      SeqSvrConstants.DEBUG_MAX_ID_SIZE, 1000, true, 200);
+    await(m.init());
+    return m;
+  }
+
+  private static RouterNode owner(String nodeId, RangeId range) {
+    return new RouterNode(nodeId, "127.0.0.1", 0, Collections.singletonList(range));
+  }
+
+  private void expireLease(AllocManager m) throws Exception {
+    long now = System.currentTimeMillis();
+    m.backdateLeaseForTest(now - AllocManager.LEASE_TIMEOUT_MS - 1000);
+    m.checkLease(now);
+    assertEquals(AllocState.ERROR, m.getState(), "前置条件：租约已失效");
+    await(m.syncLease());
+    m.checkLease(System.currentTimeMillis());
+  }
+
+  @Test
+  @DisplayName("进程启动后首次获得路由：直接激活，无需等待（本进程此前没有发过号）")
+  void testFirstAssignmentActivatesImmediately() throws Exception {
+    AllocManager fresh = waitingAlloc("node-1");
+    fresh.updateRouter(new Router(1, Collections.singletonList(
+      owner("node-1", new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE)))));
+
+    assertEquals(AllocState.INITED, fresh.getState());
+    assertTrue(fresh.getPendingSections().isEmpty(), "首次分配不应有 pending");
+    assertTrue(fresh.fetchNextSequence(5, 0).getSeq() > 0, "首次分配应立即可发号");
+  }
+
+  @Test
+  @DisplayName("被移出路由后重新分回：号段必须重新经过 pending 保护窗口")
+  void testReassignedSectionsWaitForPendingWindow() {
+    RangeId whole = new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE);
+    alloc.updateRouter(new Router(1, Collections.singletonList(owner("node-2", whole))));
+    assertEquals(AllocState.WAIT_ROUTE_TABLE, alloc.getState());
+    assertThrows(IllegalStateException.class, () -> alloc.fetchNextSequence(5, 0), "被移出后不得发号");
+
+    long reassignedAt = System.currentTimeMillis();
+    alloc.updateRouter(new Router(2, Collections.singletonList(owner("node-1", whole))));
+
+    assertThrows(IllegalArgumentException.class, () -> alloc.fetchNextSequence(5, 0),
+      "划回的号段仍在保护窗口内：原接手节点可能还没停服，此时发号会与其重复");
+    assertTrue(alloc.getPendingSections().containsKey(0), "划回的号段应处于 pending");
+
+    long due = reassignedAt + alloc.getPendingActivateDelayMs();
+    alloc.backdateLeaseForTest(due);
+    alloc.checkLease(due);
+    assertTrue(alloc.getActiveSections().contains(0), "保护窗口过后应恢复服务");
+    assertTrue(alloc.fetchNextSequence(5, 0).getSeq() > 0);
+  }
+
+  @Test
+  @DisplayName("双节点：号段 A→B→A 划回后，A 在保护窗口内不发号，窗口过后不重发已发出的序号")
+  void testHandbackToPreviousOwnerRespectsProtectionWindow() throws Exception {
+    RangeId s0 = new RangeId(0, SECTION);
+    RangeId s1 = new RangeId(SECTION, SECTION);
+    AllocManager a = waitingAlloc("node-A");
+    AllocManager b = waitingAlloc("node-B");
+    Router split = new Router(1, List.of(owner("node-A", s0), owner("node-B", s1)));
+    a.updateRouter(split);
+    b.updateRouter(split);
+    long issuedByA = a.fetchNextSequence(5, 0).getSeq();
+
+    // A 与 Store 失联（不再同步路由），调度把 section 0 划给 B，随后又划回 A
+    Router allToB = new Router(2, Collections.singletonList(owner("node-B", new RangeId(0, 2 * SECTION))));
+    b.updateRouter(allToB);
+    a.updateRouter(allToB);
+    assertTrue(a.getActiveSections().isEmpty(), "A 已读到被移出的路由表，停止发号");
+    long handedBackAt = System.currentTimeMillis();
+    a.updateRouter(new Router(3, List.of(owner("node-A", s0), owner("node-B", s1))));
+
+    assertThrows(IllegalArgumentException.class, () -> a.fetchNextSequence(5, 0),
+      "A 刚拿回 section 0：B 可能仍在服务它，A 必须等待保护窗口");
+
+    long due = handedBackAt + a.getPendingActivateDelayMs();
+    a.backdateLeaseForTest(due);
+    a.checkLease(due);
+    assertTrue(a.fetchNextSequence(5, 0).getSeq() > issuedByA, "窗口过后恢复发号，且不得重发此前的序号");
+  }
+
+  @Test
+  @DisplayName("租约恢复：待激活号段保留原标记时刻，不因失联重置或提前激活")
+  void testLeaseRecoveryKeepsPendingWindow() throws Exception {
+    AllocManager narrow = newAlloc(new RangeId(0, SECTION));
+    narrow.updateRouter(new Router(2, Collections.singletonList(owner("node-1", new RangeId(0, 2 * SECTION)))));
+    long markedAt = narrow.getPendingSections().get(1);
+    assertFalse(narrow.getActiveSections().contains(1));
+
+    expireLease(narrow);
+
+    assertEquals(AllocState.INITED, narrow.getState(), "恢复后应回到可服务状态");
+    assertEquals(markedAt, narrow.getPendingSections().get(1), "pending 标记时刻不得被重置");
+    assertFalse(narrow.getActiveSections().contains(1), "失联期间不能把 pending 号段直接激活");
+    assertThrows(IllegalArgumentException.class, () -> narrow.fetchNextSequence(SECTION, 0),
+      "保护窗口尚未走完，恢复后仍不得服务该号段");
+    assertTrue(narrow.fetchNextSequence(3, 0).getSeq() > 0, "原有号段恢复后应继续服务");
+  }
+
+  @Test
+  @DisplayName("被移出路由的节点：租约恢复不得重新激活旧号段")
+  void testLeaseRecoveryDoesNotReviveRemovedNode() throws Exception {
+    RangeId whole = new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE);
+    alloc.updateRouter(new Router(1, Collections.singletonList(owner("node-2", whole))));
+    assertTrue(alloc.getActiveSections().isEmpty());
+
+    expireLease(alloc);
+
+    assertTrue(alloc.getActiveSections().isEmpty(), "节点已不在路由表中，恢复后不得服务任何号段");
+    assertThrows(IllegalArgumentException.class, () -> alloc.fetchNextSequence(5, 0));
+  }
+
+  @Test
+  @DisplayName("等待首次分配期间租约失联：恢复后不得激活节点声明的号段")
+  void testLeaseRecoveryDoesNotActivateUnassignedSections() throws Exception {
+    AllocManager unassigned = waitingAlloc("node-1");
+    assertEquals(AllocState.WAIT_ROUTE_TABLE, unassigned.getState());
+
+    expireLease(unassigned);
+
+    assertEquals(AllocState.WAIT_ROUTE_TABLE, unassigned.getState(), "尚未获得路由，恢复后应继续等待分配");
+    assertTrue(unassigned.getActiveSections().isEmpty(), "未分配的号段不得因租约恢复被激活");
+    assertThrows(IllegalStateException.class, () -> unassigned.fetchNextSequence(5, 0), "仍在等待分配，不得发号");
   }
 }

@@ -15,6 +15,8 @@ Pomelo is an IM (Instant Messaging) server built on **Vert.x 5** (reactive, non-
 | `pomelo-logic-server` | Business services (C2C/C2G/groups/friends/ack/pull/auth/upload), PostgreSQL repositories, Redis, HTTP API (default 8888), snowflake ID generation |
 | `pomelo-seqsvr` | Sequence server (alloc / store / mediate / client SDK) — per-recipient monotonic seq allocation with lease-based failover |
 | `pomelo-benchmark` | Load-test client and metrics |
+| `pomelo-llm` | LLM 接入共享库：OpenAI 兼容 / Anthropic 协议客户端、SSE 解析、多轮记忆（bot 与服务端代答共用） |
+| `pomelo-ai` | LLM bot 进程（见 `docs/2026-09-03-llm-stream-message-design.md`）：TCP 网关接入（AUTH/心跳/重连/离线水位）+ 分片合批上行（kind/msg_type）+ finish 收尾；bot 离线时由 logic-server 代答 |
 
 ## Build & Run Commands
 
@@ -75,6 +77,7 @@ Gateways register **per-user per-platform** routes (`userId:platform` 槽位：w
 
 - `docs/2026-09-08-reply-and-forward-message-design.md` — 引用（快照式 ReplySnippet + reply_json 列 + 服务端反查覆盖）与转发（单条零协议改动 / 合并 FORWARD=8 + 签名器嵌套注入）设计（未实施）
 - `docs/2026-09-18-remove-push-broadcast-design.md` — 取消推送广播兜底：离线/死节点丢弃由 seq + PULL 补偿，单进程改本地点对点投递
+- `docs/2026-09-03-llm-stream-message-design.md` — LLM 流式回复（打字机）方案：分片瞬态推送不落库不占 seq（CMD_STREAM_NOTIFY），收尾以预下发 stream_id 落一条正式 C2C 消息；阶段一服务端通路已实施（Cmd 0xD0 段，`stream.botUserIds` 白名单，空=通道关闭）
 - `docs/2026-09-08-message-model-and-conversation-key-design.md` — 消息扩散模型（单聊写扩散信箱 / 群聊读融合时间线）与会话键（c2c conversation_id / group group_id）设计决策
 - `docs/2026-09-07-seqsvr-subscription-loss-incident.md` — 2026-09-07 seqsvr 订阅丢失事故分析与加固（P1–P9）
 
@@ -85,6 +88,7 @@ Gateways register **per-user per-platform** routes (`userId:platform` 槽位：w
 - `GatewayMain` deploys TCP and WS verticles **sharing one `SessionRegistry`/`MessageDispatcher`** — two dispatchers on one node would split the `gateway.push.<nodeId>` consumer and drop pushes.
 - Ports/config: `gateway.tcp.port`, `gateway.websocket.port`, `api.http.port`, `seqsvr.*` (see `conf/config.yaml`); env overrides with `POMELO_` prefix.
 - PostgreSQL schema: `db/schema.sql` — c2c messages are HASH-partitioned by `sender_id`, group messages by `group_id` (the partition key participates in the retry-idempotency unique key, as required by PG for partitioned-table constraints). Message-send idempotency is atomic: `INSERT ... ON CONFLICT (sender_id, client_msg_id) DO NOTHING` / `(group_id, sender_id, client_msg_id)`, with a follow-up lookup returning the original message on conflict.
+- Native transport: `ClusterHelper.createVertx` sets `preferNativeTransport`（`-Dvertx.preferNativeTransport=false` 可关闭），Linux（内核 5.1+）上自动启用 io_uring（`netty-transport-native-io_uring`，双分类器 x86_64/aarch64；版本由根 pom `netty.version` 与 Vert.x 所用 Netty 对齐，升级 Vert.x 时同步核对）；macOS/内核过旧/容器 seccomp 拦截时自动回退 NIO，启动日志 `nativeTransportEnabled=` 可核验。
 
 ## Coding Style
 

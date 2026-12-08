@@ -357,6 +357,8 @@ public class MessageDispatcher {
     if (cmd == CMD_PULL_REQ_VALUE)         return "logic.pull";
     // 音视频通话（0xB0~0xB8 段；群命令 0x0070~0x009D 的硬编码区间勿复用）
     if (cmd >= CMD_CALL_INVITE_REQ_VALUE && cmd <= CMD_CALL_TOKEN_REQ_VALUE) return "logic.call";
+    // LLM 流式回复（bot 上行分片；CMD_STREAM_NOTIFY 是 S→C 推送，客户端不会上行）
+    if (cmd == CMD_STREAM_PUBLISH_REQ_VALUE) return "logic.stream";
     if (cmd == CMD_FRIEND_SEARCH_REQ_VALUE) return "logic.friend";
     if (cmd == CMD_FRIEND_ADD_REQ_VALUE)    return "logic.friend";
     if (cmd == CMD_FRIEND_ACCEPT_REQ_VALUE) return "logic.friend";

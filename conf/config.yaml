@@ -128,3 +128,65 @@ mail:
   # 找回密码验证码有效期（秒）与同账号发送冷却（秒）
   codeTtlSeconds: 600
   sendCooldownSeconds: 60
+
+# LLM 流式回复通道（docs/2026-09-03-llm-stream-message-design.md 方案 A）。
+# botUserIds 为空 = 通道关闭：C2C 不预下发 stream_id，上行分片一律拒绝
+stream:
+  # 允许上行流式分片的 bot 账号 im_user.id（逗号分隔）
+  botUserIds: ""
+  # 单分片 delta 最大字节数（UTF-8）
+  maxChunkBytes: 65536
+  # 单流累计正文字节数上限（含 finish 的 full_text），超出即整条流作废
+  maxStreamBytes: 262144
+  # 预期流登记有效期：bot 超时未上报 finish 后登记过期，流作废不落库
+  expectTtlMs: 600000
+
+# LLM bot 进程（pomelo-ai 模块读取；环境变量可用 POMELO_AI_* 覆盖，
+# 驼峰路径按下划线形态表达：POMELO_AI_BOT_USER_NAME → ai.botUserName、
+# POMELO_AI_API_KEY → ai.apiKey）。密钥类一律走环境变量注入。
+#
+# 接入按「协议格式」而非供应商划分（主流供应商都给其中一种）：
+#   openai    OpenAI 兼容 /chat/completions + Bearer 鉴权
+#             DeepSeek   https://api.deepseek.com              model: deepseek-chat / deepseek-reasoner
+#             GLM        https://open.bigmodel.cn/api/paas/v4   model: glm-4-plus / glm-z1-*
+#             Moonshot   https://api.moonshot.cn/v1             model: moonshot-v1-8k
+#             通义       https://dashscope.aliyuncs.com/compatible-mode/v1
+#   anthropic Claude Messages /messages + x-api-key 鉴权
+#             https://api.anthropic.com/v1                     model: claude-sonnet-4-5 等
+#   echo      内置假流式（端到端验收，无需外部调用）
+ai:
+  format: "echo"
+  # 协议根路径（代码按格式自动追加 /chat/completions 或 /messages）
+  baseUrl: "https://api.deepseek.com"
+  apiKey: ""
+  model: "deepseek-chat"
+  # Anthropic 协议必填（OpenAI 兼容格式忽略该值）；思考与正文共用该预算，
+  # 思考模型给小了会出现"只有思考、没有正文"
+  maxTokens: 8192
+  anthropicVersion: "2023-06-01"
+  # bot 账号（与 stream.botUserIds 登记的 im_user.id 对应），必填
+  botUserName: ""
+  botPassword: ""
+  # bot 视角的 HTTP API 与 TCP 网关地址（bot 可独立部署，故与 gateway 段分开配置）
+  apiBaseUrl: "http://127.0.0.1:8888"
+  gatewayHost: "127.0.0.1"
+  gatewayPort: 9000
+  # TLS 接入：网关 tcps（公网 Caddy layer4）与 API https 均为自签证书时，
+  # apiTrustAll 一并放行主机名校验（容器内 compose 形态默认开启）
+  gatewayTls: false
+  apiTrustAll: false
+  gatewayTrustAll: false
+  systemPrompt: "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"
+  # 分片合批窗口（ms）：LLM token 太细，攒一批再上行
+  batchIntervalMs: 150
+  maxConcurrentStreams: 8
+  # 每个用户保留的多轮上下文轮数（一轮＝一问一答；0=关闭记忆）
+  historyTurns: 6
+  # 服务端代答：AI 账号没有在线会话时，由 logic-server 自己调模型完成流式回复
+  #（否则 bot 进程不在线时用户永远等不到回复）
+  serverFallback: true
+  # 每用户每日代答次数上限（0=不限）。服务端 key 计费，务必按需收紧
+  dailyQuota: 100
+  # 单用户单流占用时长：超时自动释放，防异常退出后该用户永久"生成中"。
+  # 不得短于模型整条流的最长存活时间（180s），配置更小时代码按 240s 兜底
+  inflightTtlMs: 240000

@@ -47,7 +47,7 @@ class PullLimitClampTest {
     @Override public Future<MessageRecord> findById(long messageId) { return Future.succeededFuture(null); }
     @Override public Future<List<MessageRecord>> findByIds(long recipientId, List<Long> ids) { return Future.succeededFuture(List.of()); }
     @Override public Future<MessageRecord> findBySenderAndClientMsgId(long senderId, long clientMsgId) { return Future.succeededFuture(null); }
-    @Override public Future<List<MessageRecord>> pullConversation(String cid, long before, int limit) {
+    @Override public Future<List<MessageRecord>> pullConversation(String cid, long before, long beforeId, int limit) {
       c2cLimit.set(limit);
       return Future.succeededFuture(List.of());
     }

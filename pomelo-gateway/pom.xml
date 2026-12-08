@@ -22,6 +22,17 @@
       <groupId>io.vertx</groupId>
       <artifactId>vertx-core</artifactId>
     </dependency>
+    <!-- io_uring 原生传输（仅 Linux 生效，preferNativeTransport 自动启用；macOS 开发机回退 NIO） -->
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport-native-io_uring</artifactId>
+      <classifier>linux-x86_64</classifier>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport-native-io_uring</artifactId>
+      <classifier>linux-aarch_64</classifier>
+    </dependency>
     <dependency>
       <groupId>io.vertx</groupId>
       <artifactId>vertx-web</artifactId>
@@ -92,7 +103,7 @@
           <extraDirectories>
             <paths>
               <path>
-                <from>${maven.multiModuleProjectDirectory}/conf</from>
+                <from>${project.build.directory}/jib-conf</from>
                 <into>/app/conf</into>
               </path>
             </paths>

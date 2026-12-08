@@ -31,13 +31,24 @@ public final class PullProto {
 
     /**
      * <pre>
-     * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+     * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
      * </pre>
      *
      * <code>int64 seq = 2;</code>
      * @return The seq.
      */
     long getSeq();
+
+    /**
+     * <pre>
+     * 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+     * 0 = 不带（首页，或旧客户端只带时间游标）
+     * </pre>
+     *
+     * <code>int64 before_id = 3;</code>
+     * @return The beforeId.
+     */
+    long getBeforeId();
   }
   /**
    * <pre>
@@ -99,7 +110,7 @@ public final class PullProto {
     private long seq_ = 0L;
     /**
      * <pre>
-     * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+     * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
      * </pre>
      *
      * <code>int64 seq = 2;</code>
@@ -108,6 +119,22 @@ public final class PullProto {
     @java.lang.Override
     public long getSeq() {
       return seq_;
+    }
+
+    public static final int BEFORE_ID_FIELD_NUMBER = 3;
+    private long beforeId_ = 0L;
+    /**
+     * <pre>
+     * 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+     * 0 = 不带（首页，或旧客户端只带时间游标）
+     * </pre>
+     *
+     * <code>int64 before_id = 3;</code>
+     * @return The beforeId.
+     */
+    @java.lang.Override
+    public long getBeforeId() {
+      return beforeId_;
     }
 
     private byte memoizedIsInitialized = -1;
@@ -130,6 +157,9 @@ public final class PullProto {
       if (seq_ != 0L) {
         output.writeInt64(2, seq_);
       }
+      if (beforeId_ != 0L) {
+        output.writeInt64(3, beforeId_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -146,6 +176,10 @@ public final class PullProto {
       if (seq_ != 0L) {
         size += com.google.protobuf.CodedOutputStream
           .computeInt64Size(2, seq_);
+      }
+      if (beforeId_ != 0L) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(3, beforeId_);
       }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
@@ -166,6 +200,8 @@ public final class PullProto {
           != other.getLimit()) return false;
       if (getSeq()
           != other.getSeq()) return false;
+      if (getBeforeId()
+          != other.getBeforeId()) return false;
       if (!getUnknownFields().equals(other.getUnknownFields())) return false;
       return true;
     }
@@ -182,6 +218,9 @@ public final class PullProto {
       hash = (37 * hash) + SEQ_FIELD_NUMBER;
       hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
           getSeq());
+      hash = (37 * hash) + BEFORE_ID_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+          getBeforeId());
       hash = (29 * hash) + getUnknownFields().hashCode();
       memoizedHashCode = hash;
       return hash;
@@ -321,6 +360,7 @@ public final class PullProto {
         bitField0_ = 0;
         limit_ = 0;
         seq_ = 0L;
+        beforeId_ = 0L;
         return this;
       }
 
@@ -359,6 +399,9 @@ public final class PullProto {
         }
         if (((from_bitField0_ & 0x00000002) != 0)) {
           result.seq_ = seq_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.beforeId_ = beforeId_;
         }
       }
 
@@ -412,6 +455,9 @@ public final class PullProto {
         if (other.getSeq() != 0L) {
           setSeq(other.getSeq());
         }
+        if (other.getBeforeId() != 0L) {
+          setBeforeId(other.getBeforeId());
+        }
         this.mergeUnknownFields(other.getUnknownFields());
         onChanged();
         return this;
@@ -448,6 +494,11 @@ public final class PullProto {
                 bitField0_ |= 0x00000002;
                 break;
               } // case 16
+              case 24: {
+                beforeId_ = input.readInt64();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 24
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -512,7 +563,7 @@ public final class PullProto {
       private long seq_ ;
       /**
        * <pre>
-       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
        * </pre>
        *
        * <code>int64 seq = 2;</code>
@@ -524,7 +575,7 @@ public final class PullProto {
       }
       /**
        * <pre>
-       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
        * </pre>
        *
        * <code>int64 seq = 2;</code>
@@ -540,7 +591,7 @@ public final class PullProto {
       }
       /**
        * <pre>
-       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime
+       * 游标：离线拉取时 = sinceSeq，会话历史拉取时 = beforeTime（已拥有最旧一条的 created_at）
        * </pre>
        *
        * <code>int64 seq = 2;</code>
@@ -549,6 +600,53 @@ public final class PullProto {
       public Builder clearSeq() {
         bitField0_ = (bitField0_ & ~0x00000002);
         seq_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long beforeId_ ;
+      /**
+       * <pre>
+       * 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+       * 0 = 不带（首页，或旧客户端只带时间游标）
+       * </pre>
+       *
+       * <code>int64 before_id = 3;</code>
+       * @return The beforeId.
+       */
+      @java.lang.Override
+      public long getBeforeId() {
+        return beforeId_;
+      }
+      /**
+       * <pre>
+       * 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+       * 0 = 不带（首页，或旧客户端只带时间游标）
+       * </pre>
+       *
+       * <code>int64 before_id = 3;</code>
+       * @param value The beforeId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setBeforeId(long value) {
+
+        beforeId_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
+       * 0 = 不带（首页，或旧客户端只带时间游标）
+       * </pre>
+       *
+       * <code>int64 before_id = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearBeforeId() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        beforeId_ = 0L;
         onChanged();
         return this;
       }
@@ -2691,14 +2789,14 @@ public final class PullProto {
   static {
     java.lang.String[] descriptorData = {
       "\n\017pull/pull.proto\022\007im.pull\032\023common/commo" +
-      "n.proto\"%\n\007PullReq\022\r\n\005limit\030\001 \001(\005\022\013\n\003seq" +
-      "\030\002 \001(\003\"h\n\010PullResp\022\014\n\004code\030\001 \001(\005\022\017\n\007mess" +
-      "age\030\002 \001(\t\022+\n\010messages\030\003 \003(\0132\031.im.common." +
-      "MessageContent\022\020\n\010has_more\030\004 \001(\010\"W\n\017Pull" +
-      "GroupMsgReq\022\020\n\010group_id\030\001 \001(\003\022\016\n\006cursor\030" +
-      "\002 \001(\003\022\r\n\005limit\030\003 \001(\005\022\023\n\013is_backward\030\004 \001(" +
-      "\010B/\n\"com.github.moxib.pomelo.proto.pullB" +
-      "\tPullProtob\006proto3"
+      "n.proto\"8\n\007PullReq\022\r\n\005limit\030\001 \001(\005\022\013\n\003seq" +
+      "\030\002 \001(\003\022\021\n\tbefore_id\030\003 \001(\003\"h\n\010PullResp\022\014\n" +
+      "\004code\030\001 \001(\005\022\017\n\007message\030\002 \001(\t\022+\n\010messages" +
+      "\030\003 \003(\0132\031.im.common.MessageContent\022\020\n\010has" +
+      "_more\030\004 \001(\010\"W\n\017PullGroupMsgReq\022\020\n\010group_" +
+      "id\030\001 \001(\003\022\016\n\006cursor\030\002 \001(\003\022\r\n\005limit\030\003 \001(\005\022" +
+      "\023\n\013is_backward\030\004 \001(\010B/\n\"com.github.moxib" +
+      ".pomelo.proto.pullB\tPullProtob\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -2710,7 +2808,7 @@ public final class PullProto {
     internal_static_im_pull_PullReq_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_im_pull_PullReq_descriptor,
-        new java.lang.String[] { "Limit", "Seq", });
+        new java.lang.String[] { "Limit", "Seq", "BeforeId", });
     internal_static_im_pull_PullResp_descriptor =
       getDescriptor().getMessageTypes().get(1);
     internal_static_im_pull_PullResp_fieldAccessorTable = new

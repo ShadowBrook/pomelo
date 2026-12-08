@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package im.stream;
+
+option java_package = "com.github.moxib.pomelo.proto.stream";
+option java_outer_classname = "StreamProto";
+
+// ============================================================================
+// LLM 流式回复（打字机效果）消息体
+//
+// 流式分片是瞬态推送，不是消息：不落库、不占收件人 seq、不走全量 ACK。
+// 流结束后服务端把完整文本作为一条正式 C2C 消息落库，messageId = stream_id
+// （服务端在该 bot 收到 C2CNotify 时经 message.ext["stream_id"] 预下发），
+// 历史拉取/离线补齐全部复用现有 PULL 通道。
+// ============================================================================
+
+// 内容种类：本分片 delta 属于思考过程还是正文。
+// proto3 缺省 0 = 正文：旧 bot 不设值时行为完全不变。
+// 思考分片同样瞬态转推、计入同一限流口径，但不参与收尾落库（full_text 只含正文），
+// 客户端把它渲染进「思考过程」折叠区（前端瞬态，不随正式消息持久化）。
+enum ContentKind {
+    CONTENT_KIND_ANSWER    = 0;
+    CONTENT_KIND_REASONING = 1;
+}
+
+// 流式分片（bot C→S 上行于 StreamPublishReq 内嵌；服务端重建后以 StreamNotify 转推目标用户）
+message StreamChunk {
+    // 流 ID，即收尾正式消息将使用的 messageId（服务端预分配下发）
+    int64 stream_id      = 1;
+    // 发送者 bot 用户 ID（服务端按认证会话覆写，body 携带值不可信）
+    int64 sender_id      = 2;
+    // 目标用户 ID
+    int64 recipient_id   = 3;
+    // 0 起始的分片序号（思考/正文穿插共用一条单调序列，客户端按此去重）
+    int32 seq_no         = 4;
+    // 增量文本（打字机内容）
+    string delta         = 5;
+    // 仅 finish=true 时携带：完整文本（服务端以此落库，与客户端最终展示强一致）
+    string full_text     = 6;
+    bool finish          = 7;
+    // 收尾原因：stop / length / cancelled / error
+    string finish_reason = 8;
+    // 服务端接收时刻（Unix 毫秒，服务端覆写，客户端首片时间戳取此值）
+    int64 created_at     = 9;
+    // 预留（如 model、tokens 统计）；服务端不转发该字段给客户端
+    map<string, string> ext = 10;
+    // 本分片的内容种类（思考/正文），服务端重建转推时透传
+    ContentKind kind     = 11;
+    // 正文消息类型（common.MsgType，1=TEXT / 10=MARKDOWN）：一条流一个值，随分片透传，
+    // 收尾按它落库（0 视为 TEXT——proto3 缺省，旧 bot 不设值时行为不变）
+    int32 msg_type       = 12;
+}
+
+// C→S：bot 上报一条流式分片（finish=true 即收尾，触发服务端落库）
+message StreamPublishReq {
+    StreamChunk chunk = 1;
+}
+
+// S→C：bot 上行处理结果（逐片受理确认 / finish 落库结果）
+message StreamPublishResp {
+    // 响应码
+    int32 code         = 1;
+    // 响应消息
+    string message     = 2;
+    int64 stream_id    = 3;
+    // finish 落库成功时回填收件人信箱 seq
+    optional int64 seq = 4;
+    // 服务器时间
+    int64 server_time  = 5;
+}

@@ -123,6 +123,27 @@ class LiveKitTokenServiceTest {
   }
 
   @Test
+  @DisplayName("webhook：secret 仍是内置开发密钥（公开值，任何人都能伪造签名）→ 拒绝")
+  void webhookRejectsDefaultSecret() {
+    LiveKitTokenService service = new LiveKitTokenService(
+      API_KEY, LiveKitTokenService.DEV_DEFAULT_SECRET, 900, "ws://lk:7880");
+    String body = "{\"event\":\"participant_left\"}";
+    String jwt = webhookToken(LiveKitTokenService.DEV_DEFAULT_SECRET, body, API_KEY);
+
+    assertNull(service.verifyWebhook(body, jwt), "开发密钥签出的回调与签发凭证必须同样被拒");
+  }
+
+  @Test
+  @DisplayName("webhook：签发方不是本服务的 API key → 拒绝")
+  void webhookRejectsForeignIssuer() {
+    LiveKitTokenService service = new LiveKitTokenService(API_KEY, SECRET, 900, "ws://lk:7880");
+    String body = "{\"event\":\"participant_left\"}";
+    String jwt = webhookToken(SECRET, body, "someone-else");
+
+    assertNull(service.verifyWebhook(body, jwt), "同一 secret 下的其他 API key 签发的回调不属于本服务");
+  }
+
+  @Test
   @DisplayName("webhook：Authorization 头缺失或格式错 → 拒绝")
   void webhookRejectsMalformedHeader() {
     LiveKitTokenService service = new LiveKitTokenService(API_KEY, SECRET, 900, "ws://lk:7880");
@@ -132,9 +153,13 @@ class LiveKitTokenServiceTest {
   }
 
   private static String webhookToken(String secret, String body) {
+    return webhookToken(secret, body, API_KEY);
+  }
+
+  private static String webhookToken(String secret, String body, String issuer) {
     long now = System.currentTimeMillis() / 1000;
     JsonObject claims = new JsonObject()
-      .put("iss", API_KEY)
+      .put("iss", issuer)
       .put("exp", now + 300)
       .put("sha256", LiveKitTokenService.sha256Hex(body));
     String header = LiveKitTokenService.base64Url(new JsonObject().put("alg", "HS256").put("typ", "JWT").encode());

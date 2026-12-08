@@ -33,9 +33,10 @@ public class FriendService extends ServiceBase {
   private static final String ACCEPT_FRIEND_SQL = """
     UPDATE im_friend SET status = 1 WHERE user_id = $1 AND friend_id = $2 AND status = 0
     """;
+  /** 反向行可能以 status=0 存在（对方此前也发过申请），必须改写为已接受 */
   private static final String INSERT_REVERSE_SQL = """
     INSERT INTO im_friend (user_id, friend_id, status, created_at)
-    VALUES ($1, $2, 1, $3) ON CONFLICT (user_id, friend_id) DO NOTHING
+    VALUES ($1, $2, 1, $3) ON CONFLICT (user_id, friend_id) DO UPDATE SET status = 1
     """;
   private static final String DELETE_FRIEND_SQL = """
     DELETE FROM im_friend WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)
@@ -124,10 +125,11 @@ public class FriendService extends ServiceBase {
     if (p.invalid()) return Future.succeededFuture(buildErrorResp(message, CMD_FRIEND_ACCEPT_RESP_VALUE, ErrorCode.BAD_REQUEST, "参数无效"));
     ResolvedIds ids = resolveBoth(p);
     long now = System.currentTimeMillis();
-    return pgPool.preparedQuery(ACCEPT_FRIEND_SQL).execute(Tuple.of(ids.friendId, ids.userId))
+    return pgPool.withTransaction(conn -> conn.preparedQuery(ACCEPT_FRIEND_SQL).execute(Tuple.of(ids.friendId, ids.userId))
       .compose(r -> r.rowCount() == 0
+        // 抛出后事务整体回滚，不会出现申请行已更新、反向行缺失的单边好友关系
         ? Future.failedFuture("没有待处理的申请")
-        : pgPool.preparedQuery(INSERT_REVERSE_SQL).execute(Tuple.of(ids.userId, ids.friendId, now)))
+        : conn.preparedQuery(INSERT_REVERSE_SQL).execute(Tuple.of(ids.userId, ids.friendId, now))))
       .onSuccess(r -> {
         LOG.info("好友接受: userId={} friendId={}", ids.userId, ids.friendId);
         publishFriendNotify(ids.friendId, CMD_FRIEND_ACCEPT_NOTIFY_VALUE, ids.userId);

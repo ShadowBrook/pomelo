@@ -7,15 +7,26 @@
 #          -pl pomelo-seqsvr/pomelo-seqsvr-mediate \
 #          -pl pomelo-logic-server \
 #          -pl pomelo-gateway \
+#          -pl pomelo-ai \
 #          -am package -DskipTests \
 #   && \
 #   for mod in pomelo-seqsvr/pomelo-seqsvr-store \
 #              pomelo-seqsvr/pomelo-seqsvr-mediate \
 #              pomelo-seqsvr/pomelo-seqsvr-server \
 #              pomelo-logic-server \
-#              pomelo-gateway; do \
-#     ./mvnw -pl "$mod" com.google.cloud.tools:jib-maven-plugin:3.4.0:dockerBuild; \
+#              pomelo-gateway \
+#              pomelo-ai; do \
+#     ./mvnw -pl "$mod" com.google.cloud.tools:jib-maven-plugin:3.4.4:dockerBuild; \
 #   done
+#
+# 无法访问 Docker Hub 时（拉不到 eclipse-temurin 基础镜像），用本地已有镜像作 base：
+#   docker pull docker.m.daocloud.io/library/eclipse-temurin:21-jre
+#   docker tag  docker.m.daocloud.io/library/eclipse-temurin:21-jre eclipse-temurin:21-jre
+#   ./mvnw -pl pomelo-ai com.google.cloud.tools:jib-maven-plugin:3.4.4:dockerBuild \
+#          -Djib.from.image=docker://eclipse-temurin:21-jre
+#
+# AI bot 账号初始化（注册 + 写 conf/ai.env + 白名单 + 重建 pomelo/ai）：
+#   scripts/ai-bootstrap.sh
 #
 # 然后：
 #   docker compose up -d
@@ -45,6 +56,12 @@ services:
       POMELO_TLS_ENABLED: "true"
       POMELO_TLS_CERT_PATH: "/certs/server.crt"
       POMELO_TLS_KEY_PATH: "/certs/server.key"
+      # LLM 流式通道白名单：登记后 C2C 才会给 bot 预下发 stream_id
+      # （bot 账号 id 由 scripts/ai-bootstrap.sh 注册后写入 .env）
+      POMELO_STREAM_BOTUSERIDS: "${POMELO_AI_BOT_USER_ID:-}"
+      # bot 进程离线时由服务端代答（模型参数取自 env_file conf/ai.env，与 bot 同一份）
+      POMELO_AI_SERVER_FALLBACK: "${POMELO_AI_SERVER_FALLBACK:-true}"
+      POMELO_AI_DAILY_QUOTA: "${POMELO_AI_DAILY_QUOTA:-100}"
       # JVM 参数
       JAVA_OPTS: "-Xms256m -Xmx512m"
     # JWT 签名密钥（HS256 密钥即签发权）与 LiveKit token 签名密钥：
@@ -54,6 +71,9 @@ services:
       - path: ./conf/livekit.env
       # 邮件（找回密码验证码）：模板见 conf/mail.env.example，缺省不启用（接口返回 503）
       - path: ./conf/mail.env
+        required: false
+      # 服务端 AI 代答与 bot 共用同一份模型配置（bot 离线时 logic 自己调模型）
+      - path: ./conf/ai.env
         required: false
     volumes: [./conf/tls:/certs:ro]
     depends_on:
@@ -356,6 +376,34 @@ services:
       - grafana-data:/var/lib/grafana
     depends_on:
       prometheus: { condition: service_started }
+    restart: unless-stopped
+    networks: [pomelo-net]
+
+  # ============ LLM bot 进程（pomelo-ai） ============
+  # 普通账号独立进程：HTTP 登录换 token → TCP 网关认证 → 收 C2C_NOTIFY(ext.stream_id)
+  # → 调 LLM 流式接口 → CMD_STREAM_PUBLISH_REQ 分片上行 → finish 收尾落库。
+  # 容器内 pomelo API/网关均为自签 TLS，故 apiTrustAll=true + gatewayTls=true。
+  ai:
+    image: pomelo/ai
+    container_name: pomelo-ai
+    environment:
+      TZ: "Asia/Shanghai"
+      POMELO_AI_API_BASE_URL: "https://pomelo:8888"
+      POMELO_AI_API_TRUST_ALL: "true"
+      POMELO_AI_GATEWAY_HOST: "gateway"
+      POMELO_AI_GATEWAY_PORT: "9000"
+      POMELO_AI_GATEWAY_TLS: "true"
+      POMELO_AI_GATEWAY_TRUST_ALL: "true"
+      JAVA_OPTS: "-Xms128m -Xmx256m"
+    # bot 账号与模型凭据：scripts/ai-bootstrap.sh 生成/填写，不入库
+    env_file:
+      - path: ./conf/ai.env
+        required: false
+    depends_on:
+      pomelo:
+        condition: service_started
+      gateway:
+        condition: service_started
     restart: unless-stopped
     networks: [pomelo-net]
 

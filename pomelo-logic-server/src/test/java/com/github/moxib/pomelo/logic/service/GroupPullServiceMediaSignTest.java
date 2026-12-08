@@ -72,7 +72,7 @@ public Future<Boolean> isMember(long groupId, long userId) { return Future.succe
     @Override public Future<MessageRecord> findById(long id) { return Future.succeededFuture(null); }
     @Override public Future<List<MessageRecord>> findByIds(long recipientId, List<Long> ids) { return Future.succeededFuture(List.of()); }
     @Override public Future<MessageRecord> findBySenderAndClientMsgId(long senderId, long clientMsgId) { return Future.succeededFuture(null); }
-    @Override public Future<List<MessageRecord>> pullConversation(String cid, long before, int limit) { return Future.succeededFuture(List.of()); }
+    @Override public Future<List<MessageRecord>> pullConversation(String cid, long before, long beforeId, int limit) { return Future.succeededFuture(List.of()); }
     @Override public Future<Map<Long, UserIdInfo>> findUserIdsByIds(List<Long> ids) { return Future.succeededFuture(Map.of()); }
   };
 
