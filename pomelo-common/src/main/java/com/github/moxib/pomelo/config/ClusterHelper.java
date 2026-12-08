@@ -84,6 +84,11 @@ public final class ClusterHelper {
    * metrics 工厂；options 中的其余字段沿用默认值。
    */
   public static Vertx createVertx(VertxOptions options, VertxMetricsFactory metricsFactory) {
+    // 优先原生传输：Linux 且 io_uring 依赖在 classpath 时走 io_uring，
+    // macOS 开发机 / 内核过旧 / 容器 seccomp 拦截 io_uring 系统调用时由 Vert.x 自动回退 NIO；
+    // -Dvertx.preferNativeTransport=false 为线上异常时的逃生开关（与 -Dvertx.cluster 同风格）
+    options.setPreferNativeTransport(
+        Boolean.parseBoolean(System.getProperty("vertx.preferNativeTransport", "true")));
     VertxBuilder builder = Vertx.builder()
         .with(options);
     if (metricsFactory != null) {
@@ -92,7 +97,10 @@ public final class ClusterHelper {
 
     if (!isClustered()) {
       LOG.info("Creating standalone (non-clustered) Vert.x instance");
-      return builder.build();
+      Vertx vertx = builder.build();
+      LOG.info("Standalone Vert.x started, nativeTransportEnabled={}",
+          vertx.isNativeTransportEnabled());
+      return vertx;
     }
 
     RedisConfig redisConfig = loadRedisConfig();
@@ -112,7 +120,8 @@ public final class ClusterHelper {
           .toCompletionStage()
           .toCompletableFuture()
           .get(60, TimeUnit.SECONDS);
-      LOG.info("Clustered Vert.x started, isClustered={}", vertx.isClustered());
+      LOG.info("Clustered Vert.x started, isClustered={}, nativeTransportEnabled={}",
+          vertx.isClustered(), vertx.isNativeTransportEnabled());
       lastClusterManager = clusterManager;
       return vertx;
     } catch (InterruptedException e) {

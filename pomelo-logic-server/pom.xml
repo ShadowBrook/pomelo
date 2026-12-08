@@ -163,7 +163,7 @@
           <extraDirectories>
             <paths>
               <path>
-                <from>${maven.multiModuleProjectDirectory}/conf</from>
+                <from>${project.build.directory}/jib-conf</from>
                 <into>/app/conf</into>
               </path>
             </paths>

@@ -210,9 +210,44 @@
                 </platform>
               </platforms>
             </from>
+            <!-- 镜像只带暂存目录里的 config.yaml（由下方 stage-jib-conf 生成）；
+                 conf/ 下的 *.env 与 tls/ 是密钥，部署时经 env_file / 卷挂载注入，不得进镜像 -->
+            <extraDirectories>
+              <paths>
+                <path>
+                  <from>${project.build.directory}/jib-conf</from>
+                  <into>/app/conf</into>
+                </path>
+              </paths>
+            </extraDirectories>
           </configuration>
         </plugin>
       </plugins>
     </pluginManagement>
+    <plugins>
+      <plugin>
+        <artifactId>maven-resources-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>stage-jib-conf</id>
+            <phase>initialize</phase>
+            <goals>
+              <goal>copy-resources</goal>
+            </goals>
+            <configuration>
+              <outputDirectory>${project.build.directory}/jib-conf</outputDirectory>
+              <resources>
+                <resource>
+                  <directory>${maven.multiModuleProjectDirectory}/conf</directory>
+                  <includes>
+                    <include>config.yaml</include>
+                  </includes>
+                </resource>
+              </resources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 </project>
