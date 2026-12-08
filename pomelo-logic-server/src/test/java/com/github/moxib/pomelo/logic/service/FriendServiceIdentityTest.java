@@ -11,6 +11,7 @@ import io.vertx.sqlclient.Pool;
 import io.vertx.sqlclient.PreparedQuery;
 import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.RowSet;
+import io.vertx.sqlclient.SqlConnection;
 import io.vertx.sqlclient.Tuple;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -171,6 +173,27 @@ class FriendServiceIdentityTest {
     assertTrue(pool.sqls.isEmpty(), "非法请求不应触达数据库");
   }
 
+  @Test
+  @DisplayName("接受好友：两步写入在同一事务内，已存在的反向申请行改为已接受")
+  void acceptIsAtomicAndRevivesExistingReverseRow() throws Exception {
+    // 111 此前也向 888 发过申请，反向行 (888, 111) 已存在且 status=0
+    ImMessage req = friendReq(CommonProto.Cmd.CMD_FRIEND_ACCEPT_REQ_VALUE, null, OTHER, ATTACKER);
+
+    awaitResult(service(), req);
+
+    // 只看写入语句：其后还有一条为推送通知查用户资料的 SELECT
+    List<String> writes = pool.sqls.stream().filter(s -> !s.startsWith("SELECT")).toList();
+
+    assertEquals(2, writes.size(), "接受 = 更新申请行 + 写反向行");
+    assertEquals(writes, pool.txnSqls, "两条写入必须在同一个事务里执行，否则中途失败会留下单边好友关系");
+    assertTrue(writes.get(0).contains("UPDATE im_friend SET status = 1"));
+    assertTrue(writes.get(1).contains("DO UPDATE SET status = 1"),
+      "反向行已存在时不能忽略，否则对方仍停留在「申请中」: " + writes.get(1));
+    Tuple params = pool.params.get(pool.sqls.indexOf(writes.get(1)));
+    assertEquals(ATTACKER, params.getLong(0));
+    assertEquals(OTHER, params.getLong(1));
+  }
+
   /**
    * Pool 测试替身：记录 preparedQuery 的 SQL 与 execute 参数，统一返回预设 rowCount 与空结果集。
    * 未预期的方法直接抛 UnsupportedOperationException，避免测试掩盖实现新增的调用。
@@ -178,6 +201,7 @@ class FriendServiceIdentityTest {
   private static final class RecordingPool {
 
     final List<String> sqls = new ArrayList<>();
+    final List<String> txnSqls = new ArrayList<>();
     final List<Tuple> params = new ArrayList<>();
     final AtomicInteger rowCount = new AtomicInteger(1);
 
@@ -185,7 +209,19 @@ class FriendServiceIdentityTest {
       return (Pool) Proxy.newProxyInstance(Pool.class.getClassLoader(), new Class<?>[]{Pool.class},
         (proxy, method, args) -> {
           if ("preparedQuery".equals(method.getName())) {
-            return preparedQuery((String) args[0]);
+            return preparedQuery((String) args[0], false);
+          }
+          if ("withTransaction".equals(method.getName())) {
+            SqlConnection conn = (SqlConnection) Proxy.newProxyInstance(SqlConnection.class.getClassLoader(),
+              new Class<?>[]{SqlConnection.class}, (p, m, a) -> {
+                if ("preparedQuery".equals(m.getName())) {
+                  return preparedQuery((String) a[0], true);
+                }
+                throw new UnsupportedOperationException("未预期的 SqlConnection 调用: " + m.getName());
+              });
+            @SuppressWarnings("unchecked")
+            Function<SqlConnection, Future<Object>> body = (Function<SqlConnection, Future<Object>>) args[0];
+            return body.apply(conn);
           }
           if ("close".equals(method.getName())) {
             return Future.succeededFuture();
@@ -195,11 +231,14 @@ class FriendServiceIdentityTest {
     }
 
     @SuppressWarnings("unchecked")
-    private PreparedQuery<RowSet<Row>> preparedQuery(String sql) {
+    private PreparedQuery<RowSet<Row>> preparedQuery(String sql, boolean inTransaction) {
       return (PreparedQuery<RowSet<Row>>) Proxy.newProxyInstance(PreparedQuery.class.getClassLoader(),
         new Class<?>[]{PreparedQuery.class}, (proxy, method, args) -> {
           if ("execute".equals(method.getName())) {
             sqls.add(sql);
+            if (inTransaction) {
+              txnSqls.add(sql);
+            }
             params.add((Tuple) args[0]);
             return Future.succeededFuture(rowSet());
           }

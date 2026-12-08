@@ -139,9 +139,10 @@ public class ApiVerticle extends VerticleBase {
         router.post("/api/user/password-reset/confirm").handler(this::passwordResetConfirm);
         // 服务条款（公开；三端共用一份文案，避免各自维护漂移）
         router.get("/api/legal/terms").handler(this::terms);
+        // 以下三个接口要求登录；好友列表/待处理申请的身份只取凭证（见 loginUserId）
         router.get("/api/user/:userId/profile").handler(this::profile);
-        router.get("/api/friends/:userId").handler(this::friends);
-        router.get("/api/friends/:userId/pending").handler(this::pending);
+        router.get("/api/friends").handler(this::friends);
+        router.get("/api/friends/pending").handler(this::pending);
         // LiveKit webhook 兜底（participant_left/room_finished）：验签在 CallService 侧完成
         router.post("/api/livekit/webhook").handler(this::livekitWebhook);
 
@@ -253,6 +254,13 @@ public class ApiVerticle extends VerticleBase {
 
   /** GET /api/user/:userId/profile — 按 Snowflake ID 查询 */
   private void profile(RoutingContext ctx) {
+    // 资料可查看他人（聊天详情栏），但必须登录：不登录即可按 ID 枚举全部用户的昵称/头像/签名
+    loginUserId(jwtParser, ctx.request().getHeader("Authorization"))
+      .onSuccess(v -> lookupProfile(ctx))
+      .onFailure(e -> fail(ctx, 401, e.getMessage()));
+  }
+
+  private void lookupProfile(RoutingContext ctx) {
     String userId = ctx.pathParam("userId");
     long id;
     try {
@@ -515,15 +523,14 @@ public class ApiVerticle extends VerticleBase {
   }
 
   /** GET /api/friends/:userId */
+  /** GET /api/friends — 只能查自己的好友列表 */
   private void friends(RoutingContext ctx) {
-    String userId = ctx.pathParam("userId");
-    long id;
-    try {
-      id = Long.parseLong(userId);
-    } catch (NumberFormatException e) {
-      fail(ctx, 400, "无效的 userId");
-      return;
-    }
+    loginUserId(jwtParser, ctx.request().getHeader("Authorization"))
+      .onSuccess(id -> listFriends(ctx, id))
+      .onFailure(e -> fail(ctx, 401, e.getMessage()));
+  }
+
+  private void listFriends(RoutingContext ctx, long id) {
     pgPool.preparedQuery(LIST_FRIENDS_SQL).execute(Tuple.of(id))
       .compose(rows -> buildFriendListWithOnline(rows, "friended_at")
         .map(arr -> new JsonObject().put("friends", arr)))
@@ -531,21 +538,36 @@ public class ApiVerticle extends VerticleBase {
       .onFailure(e -> fail(ctx, 500, "查询失败"));
   }
 
-  /** GET /api/friends/:userId/pending */
+  /** GET /api/friends/pending — 只能查发给自己的好友申请 */
   private void pending(RoutingContext ctx) {
-    String userId = ctx.pathParam("userId");
-    long id;
-    try {
-      id = Long.parseLong(userId);
-    } catch (NumberFormatException e) {
-      fail(ctx, 400, "无效的 userId");
-      return;
-    }
+    loginUserId(jwtParser, ctx.request().getHeader("Authorization"))
+      .onSuccess(id -> listPending(ctx, id))
+      .onFailure(e -> fail(ctx, 401, e.getMessage()));
+  }
+
+  private void listPending(RoutingContext ctx, long id) {
     pgPool.preparedQuery(LIST_PENDING_SQL).execute(Tuple.of(id))
       .compose(rows -> buildFriendListWithOnline(rows, "requested_at")
         .map(arr -> new JsonObject().put("pending", arr)))
       .onSuccess(json -> ok(ctx, 200, json))
       .onFailure(e -> fail(ctx, 500, "查询失败"));
+  }
+
+  /**
+   * 从 Authorization: Bearer JWT 解析登录用户 id。
+   * 身份只取凭证：路径或请求体里的 userId 由客户端填写，信任它等于任何人都能读他人的好友关系。
+   *
+   * @return 登录用户 id；未带凭证或凭证无效时失败（调用方回 401）
+   */
+  static Future<Long> loginUserId(JwtTokenParser jwtParser, String authHeader) {
+    if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+      return Future.failedFuture("请先登录");
+    }
+    return jwtParser.validate(authHeader.substring(7).trim())
+      .compose(claims -> {
+        long id = claims != null ? claims.getLong("id", 0L) : 0L;
+        return id == 0 ? Future.failedFuture("登录已过期") : Future.succeededFuture(id);
+      });
   }
 
   /**

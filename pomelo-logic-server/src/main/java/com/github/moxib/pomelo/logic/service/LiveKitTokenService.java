@@ -129,8 +129,12 @@ public class LiveKitTokenService implements CallTokenIssuer {
    * 依据：livekit-server v1.13.6 真实抓包（见 CallServiceTest 的 golden 用例）。
    */
   public JsonObject verifyWebhook(String rawBody, String authHeader) {
+    // 开发密钥是公开值：不拦的话任何人都能据此伪造出「验签通过」的回调
+    if (usingDefaultSecret && !ConfigHolder.getBoolean("livekit.allowDefaultSecret", false)) {
+      return null;
+    }
     JsonObject payload = verifyWebhookSignature(rawBody, authHeader);
-    if (payload == null) {
+    if (payload == null || !apiKey.equals(payload.getString("iss"))) {
       return null;
     }
     // exp 校验（LiveKit webhook token 有效期短）
