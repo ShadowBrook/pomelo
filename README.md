@@ -184,7 +184,7 @@ Pomelo 是一个基于 **Vert.x 5 + Java 21** 的分布式 IM（即时通讯）�
 前置：Docker、JDK 21。
 
 ```bash
-# 构建 5 个服务镜像（Jib，无需 Dockerfile）并启动全部服务
+# 构建 6 个服务镜像（Jib，无需 Dockerfile）并启动全部服务
 JAVA_HOME=/path/to/jdk21 ./deploy.sh
 
 # 仅重建某个服务（-am 自动带上游依赖）
@@ -229,7 +229,7 @@ JAVA_HOME=/path/to/jdk21 ./deploy.sh
 说明：
 
 - 需要 **JDK 21**（`JAVA_HOME` 指向 21）
-- 依赖 Redis 的测试使用 Testcontainers（需 Docker）；`RedisIdGeneratorTest` 为遗留用例，可用 `-Dtest='!RedisIdGeneratorTest'` 跳过
+- 依赖 Redis 的测试使用 Testcontainers（需 Docker）
 - 修改 `.proto` 后需重新生成：后端 `./mvnw protobuf:compile`；前端 `npm run proto`
 
 ### 客户端

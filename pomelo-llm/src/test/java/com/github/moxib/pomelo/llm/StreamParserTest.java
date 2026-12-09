@@ -55,6 +55,19 @@ class StreamParserTest {
   }
 
   @Test
+  @DisplayName("OpenAI：finish_reason=stop 收尾，length/content_filter 标记截断")
+  void openAiFinishReasons() {
+    assertTrue(openai.onEvent("", """
+      {"choices":[{"delta":{},"finish_reason":"stop"}]}""").done());
+    StreamParser.Result length = openai.onEvent("", """
+      {"choices":[{"delta":{},"finish_reason":"length"}]}""");
+    assertTrue(length.truncated());
+    assertEquals("finish_reason=length", length.error());
+    assertTrue(openai.onEvent("", """
+      {"choices":[{"delta":{},"finish_reason":"content_filter"}]}""").truncated());
+  }
+
+  @Test
   @DisplayName("OpenAI：error 对象转成错误信息")
   void openAiErrorBody() {
     StreamParser.Result r = openai.onEvent("", """
@@ -93,6 +106,17 @@ class StreamParserTest {
       {"type":"message_start","message":{"id":"msg_1"}}""").deltas().isEmpty());
     assertTrue(anthropic.onEvent("ping", """
       {"type":"ping"}""").deltas().isEmpty());
+  }
+
+  @Test
+  @DisplayName("Anthropic：message_delta 的 stop_reason=max_tokens 标记截断")
+  void anthropicTruncation() {
+    StreamParser.Result truncated = anthropic.onEvent("message_delta", """
+      {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}""");
+    assertTrue(truncated.truncated());
+    assertEquals("stop_reason=max_tokens", truncated.error());
+    assertTrue(anthropic.onEvent("message_delta", """
+      {"type":"message_delta","delta":{"stop_reason":"end_turn"}}""").done());
   }
 
   @Test

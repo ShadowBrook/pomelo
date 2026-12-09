@@ -37,6 +37,19 @@ public class ReplicatedStoreClient implements StoreAccessor {
     if (replicaPrefixes == null || replicaPrefixes.isEmpty()) {
       throw new IllegalArgumentException("replicaPrefixes must not be empty");
     }
+    int replicaCount = replicaPrefixes.size();
+    if (w <= 0 || r <= 0) {
+      throw new IllegalArgumentException("store quorum must be positive: w=" + w + ", r=" + r);
+    }
+    if (w > replicaCount || r > replicaCount) {
+      throw new IllegalArgumentException("store quorum exceeds replicas: w=" + w
+        + ", r=" + r + ", replicas=" + replicaCount);
+    }
+    // 写集合与读集合必须相交，否则读可能命中未收到本次写的副本
+    if (w + r <= replicaCount) {
+      throw new IllegalArgumentException("store quorum has no read-write overlap: w=" + w
+        + ", r=" + r + ", replicas=" + replicaCount);
+    }
     this.eventBus = eventBus;
     this.replicaPrefixes = replicaPrefixes;
     this.w = w;

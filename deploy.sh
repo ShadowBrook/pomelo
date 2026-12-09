@@ -6,7 +6,7 @@ set -euo pipefail
 # 声明 docker-compose.yml:docker-compose.demo.yml 以注入站点环境变量）
 #
 # 用法：
-#   ./deploy.sh                          # 全量构建 5 个服务镜像
+#   ./deploy.sh                          # 全量构建 6 个服务镜像
 #   ./deploy.sh pomelo-logic-server      # 只重建指定服务（-am 自动包含上游依赖）
 #   ./deploy.sh pomelo-logic-server pomelo-gateway
 #   SKIP_BUILD=1 ./deploy.sh（或 ./deploy.sh --skip-build）
@@ -14,17 +14,18 @@ set -euo pipefail
 #                                        # 服务器上没有构建环境时用（镜像按 runbook §4 从开发机传输）
 #
 # JDK：自动探测，探测顺序见 find_java_candidates（$JAVA_HOME → SDKMAN → Homebrew
-# → /usr/libexec/java_home → /usr/lib/jvm → PATH），要求 17+。
+# → /usr/libexec/java_home → /usr/lib/jvm → PATH），要求 21+。
 # 注意 .mvn/jvm.config 内置了开发机本地代理，跨机器构建前先确认其适用性。
 #
 # 服务模块 → 镜像名映射（见各模块 pom 的 jib <to><image>）：
 #   pomelo-logic-server                  → pomelo/pomelo
 #   pomelo-gateway                       → pomelo/gateway
+#   pomelo-ai                            → pomelo/ai
 #   pomelo-seqsvr/pomelo-seqsvr-store    → pomelo/seqsvr-store
 #   pomelo-seqsvr/pomelo-seqsvr-mediate  → pomelo/seqsvr-mediate
 #   pomelo-seqsvr/pomelo-seqsvr-server   → pomelo/seqsvr-alloc
 
-REQUIRED_JAVA_MAJOR=17
+REQUIRED_JAVA_MAJOR=21
 
 # 候选 JAVA_HOME 列表（每行一个，顺序即优先级）。
 # SDKMAN 的 sdkman-init.sh 只在交互 shell 生效，非交互 SSH 下 JAVA_HOME 不会导出，
@@ -118,6 +119,7 @@ fi
 ALL_SERVICES=(
   "pomelo-logic-server"
   "pomelo-gateway"
+  "pomelo-ai"
   "pomelo-seqsvr/pomelo-seqsvr-store"
   "pomelo-seqsvr/pomelo-seqsvr-mediate"
   "pomelo-seqsvr/pomelo-seqsvr-server"

@@ -166,14 +166,19 @@ public class C2GService extends ServiceBase {
             // 幂等唯一键 (group_id, sender_id, client_msg_id) 冲突：客户端重试。
             // 唯一约束保证原子——并发重试也只落一行，此处查回原消息返回
             return groupRepo.findByGroupSenderAndClientMsgId(internalGroupId, senderNumericId, ctx.getMessageId())
-              .map(existing -> {
+              .compose(existing -> {
                 if (existing == null) {
-                  return new C2GRespResult(0, "success", snowflakeId, ctx.getGroupId(), seq, now);
+                  // 唯一键冲突却查不到原消息：不能返回未落库的 id/seq 冒充成功，让客户端重试
+                  LOG.error("C2G 幂等回查失败: groupId={} senderId={} clientMsgId={}",
+                    internalGroupId, senderNumericId, ctx.getMessageId());
+                  return Future.succeededFuture(new C2GRespResult(
+                    ErrorCode.INTERNAL_ERROR.getCode(), "消息写入冲突且回查失败，请重试",
+                    0L, ctx.getGroupId(), 0L, 0L));
                 }
                 LOG.info("C2G 重试命中幂等: groupId={} senderId={} clientMsgId={} existingId={}",
                   internalGroupId, senderNumericId, ctx.getMessageId(), existing.getId());
-                return new C2GRespResult(0, "success",
-                  existing.getId(), ctx.getGroupId(), existing.getSeq(), existing.getCreatedAt());
+                return Future.succeededFuture(new C2GRespResult(0, "success",
+                  existing.getId(), ctx.getGroupId(), existing.getSeq(), existing.getCreatedAt()));
               });
           });
       });

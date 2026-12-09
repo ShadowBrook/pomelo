@@ -22,11 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>线程安全，无外部依赖</li>
  * </ul>
  *
- * <p>与 {@link IdGenerator} / {@link RedisIdGenerator} 的关系：</p>
- * <ul>
- *   <li>{@code IdGenerator} + {@code RedisIdGenerator}：服务端消息 seq，全局递增</li>
- *   <li>{@code SnowflakeIdGenerator}：用户 id，去中心化唯一，不依赖 Redis</li>
- * </ul>
+ * <p>用于用户与消息主键：去中心化唯一，不依赖 Redis；消息序号由 seqsvr 分配。</p>
  */
 public class SnowflakeIdGenerator {
 

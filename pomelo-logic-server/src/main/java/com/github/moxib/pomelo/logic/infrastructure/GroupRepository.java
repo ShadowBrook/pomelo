@@ -25,6 +25,14 @@ public interface GroupRepository {
 
   Future<Void> addMember(long id, long groupId, long userId, int role, long now);
 
+  /**
+   * 原子加入成员：仅当群当前成员数小于 max_members 时插入。
+   * 返回 true 表示已加入，false 表示群已满或用户已在群中。
+   */
+  Future<Boolean> addMemberIfCapacity(long id, long groupId, long userId, int role, long now);
+
+  Future<Boolean> userExists(long userId);
+
   Future<Void> removeMember(long groupId, long userId);
 
   /**

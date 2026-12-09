@@ -165,21 +165,23 @@ public class C2CService extends ServiceBase {
               // 幂等唯一键 (sender_id, client_msg_id) 冲突：客户端重试。
               // 唯一约束保证原子——并发重试也只落一行，此处查回原消息返回
               return messageRepo.findBySenderAndClientMsgId(ctx.getSenderId(), ctx.getMessageId())
-                .map(existing -> {
+                .compose(existing -> {
                   if (existing == null) {
-                    return C2CRespResult.builder()
-                      .code(0).message("success")
-                      .messageId(snowflakeId)
-                      .seq(seq).serverTime(now)
-                      .build();
+                    // 唯一键冲突却查不到原消息：不能返回未落库的 id/seq 冒充成功，让客户端重试
+                    LOG.error("C2C 幂等回查失败: senderId={} clientMsgId={}",
+                      ctx.getSenderId(), ctx.getMessageId());
+                    return Future.succeededFuture(C2CRespResult.builder()
+                      .code(ErrorCode.INTERNAL_ERROR.getCode())
+                      .message("消息写入冲突且回查失败，请重试")
+                      .build());
                   }
                   LOG.info("C2C 重试命中幂等: senderId={} clientMsgId={} existingId={}",
                     ctx.getSenderId(), ctx.getMessageId(), existing.getId());
-                  return C2CRespResult.builder()
+                  return Future.succeededFuture(C2CRespResult.builder()
                     .code(0).message("success")
                     .messageId(existing.getId())
                     .seq(existing.getSeq()).serverTime(existing.getCreatedAt())
-                    .build();
+                    .build());
                 });
             });
         }));

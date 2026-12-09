@@ -36,7 +36,7 @@ Pomelo is an IM (Instant Messaging) server built on **Vert.x 5** (reactive, non-
 ```
 
 Notes:
-- Redis-dependent tests use Testcontainers (requires Docker). `RedisIdGeneratorTest` is legacy and may be skipped: `-Dtest='!RedisIdGeneratorTest'`.
+- Redis-dependent tests use Testcontainers (requires Docker).
 - Java 21 is required; set `JAVA_HOME` accordingly.
 - Editing `.proto` files requires `./mvnw protobuf:compile` (runs automatically on compile) to regenerate Java sources under `pomelo-common/src/main/java/com/github/moxib/pomelo/proto/`.
 

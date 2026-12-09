@@ -42,6 +42,18 @@ public final class AnthropicStreamParser implements StreamParser {
           default -> Result.empty();
         };
       }
+      case "message_delta": {
+        JsonObject delta = json.getJsonObject("delta");
+        String stopReason = delta == null ? null : delta.getString("stop_reason");
+        if (stopReason == null) {
+          return Result.empty();
+        }
+        return switch (stopReason) {
+          case "end_turn", "stop_sequence" -> Result.finished();
+          case "max_tokens", "refusal", "tool_use" -> Result.truncated("stop_reason=" + stopReason);
+          default -> Result.empty();
+        };
+      }
       case "message_stop":
         return Result.finished();
       case "error": {

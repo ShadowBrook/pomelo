@@ -67,6 +67,8 @@ class PullLimitClampTest {
     @Override public Future<List<GroupInfo>> findGroupsByUserId(long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<List<GroupMemberRecord>> findMembers(long groupId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Void> addMember(long id, long groupId, long userId, int role, long now) { return Future.failedFuture(new UnsupportedOperationException()); }
+    @Override public Future<Boolean> addMemberIfCapacity(long id, long groupId, long userId, int role, long now) { return Future.failedFuture(new UnsupportedOperationException()); }
+    @Override public Future<Boolean> userExists(long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Void> removeMember(long groupId, long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override
   public Future<Integer> transferOwnership(long groupId, long fromOwnerId, long toUserId) {
