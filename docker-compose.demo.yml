@@ -40,6 +40,11 @@ services:
     environment:
       POMELO_TLS_ENABLED: "false"
 
+  # 网关在 demo 形态是明文，bot 仍按基线配置走 TLS 会连不上；同样改走明文
+  ai:
+    environment:
+      POMELO_AI_GATEWAY_TLS: "false"
+
   caddy:
     # 自定义镜像：官方 caddy:2 无 layer4 模块，起不来（Caddyfile 有 layer4 全局块）
     build: ./deploy/demo/caddy-l4

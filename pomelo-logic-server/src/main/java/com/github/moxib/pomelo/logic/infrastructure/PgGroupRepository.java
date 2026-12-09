@@ -54,6 +54,19 @@ public class PgGroupRepository implements GroupRepository {
     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (group_id, user_id) DO NOTHING
     """;
 
+  // 人数上限在 INSERT 内判断，避免并发邀请同时通过外部 count 检查而超员。
+  private static final String ADD_MEMBER_IF_CAPACITY_SQL = """
+    INSERT INTO im_group_member (id, group_id, user_id, role, joined_at)
+    SELECT $1, $2, $3, $4, $5
+    WHERE (SELECT COUNT(*) FROM im_group_member WHERE group_id = $2)
+        < (SELECT max_members FROM im_group WHERE id = $2)
+    ON CONFLICT (group_id, user_id) DO NOTHING
+    """;
+
+  private static final String USER_EXISTS_SQL = """
+    SELECT 1 FROM im_user WHERE id = $1
+    """;
+
   private static final String REMOVE_MEMBER_SQL = """
     DELETE FROM im_group_member WHERE group_id = $1 AND user_id = $2
     """;
@@ -221,6 +234,23 @@ public class PgGroupRepository implements GroupRepository {
       .onSuccess(r -> LOG.debug("成员加入: groupId={} userId={}", groupId, userId))
       .onFailure(e -> LOG.error("成员加入失败: {}", e.getMessage()))
       .mapEmpty();
+  }
+
+  @Override
+  public Future<Boolean> addMemberIfCapacity(long id, long groupId, long userId, int role, long now) {
+    return pool.preparedQuery(ADD_MEMBER_IF_CAPACITY_SQL)
+      .execute(Tuple.of(id, groupId, userId, role, now))
+      .map(rows -> rows.rowCount() > 0)
+      .onSuccess(added -> LOG.debug("成员加入(capacity): groupId={} userId={} added={}",
+        groupId, userId, added))
+      .onFailure(e -> LOG.error("成员加入失败: {}", e.getMessage()));
+  }
+
+  @Override
+  public Future<Boolean> userExists(long userId) {
+    return pool.preparedQuery(USER_EXISTS_SQL)
+      .execute(Tuple.of(userId))
+      .map(rows -> rows.size() > 0);
   }
 
   @Override

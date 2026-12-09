@@ -4,6 +4,8 @@ import com.github.moxib.pomelo.proto.stream.StreamProto;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 
+import java.util.List;
+
 /**
  * OpenAI 兼容流式协议解析（/chat/completions + SSE）：
  * DeepSeek、GLM（open.bigmodel.cn/api/paas/v4）、Moonshot/Kimi、通义、OpenAI 等
@@ -42,19 +44,32 @@ public final class OpenAiStreamParser implements StreamParser {
     if (choices == null || choices.isEmpty()) {
       return Result.empty();
     }
-    JsonObject delta = choices.getJsonObject(0).getJsonObject("delta");
-    if (delta == null) {
+    JsonObject choice = choices.getJsonObject(0);
+    if (choice == null) {
       return Result.empty();
     }
-    String reasoning = firstNonEmpty(delta.getString("reasoning_content"), delta.getString("reasoning"));
-    if (reasoning != null && !reasoning.isEmpty()) {
-      return Result.of(StreamProto.ContentKind.CONTENT_KIND_REASONING, reasoning);
+    JsonObject delta = choice.getJsonObject("delta");
+    List<Delta> deltas = List.of();
+    if (delta != null) {
+      String reasoning = firstNonEmpty(delta.getString("reasoning_content"), delta.getString("reasoning"));
+      if (reasoning != null && !reasoning.isEmpty()) {
+        deltas = List.of(new Delta(StreamProto.ContentKind.CONTENT_KIND_REASONING, reasoning));
+      } else {
+        String content = delta.getString("content");
+        if (content != null && !content.isEmpty()) {
+          deltas = List.of(new Delta(StreamProto.ContentKind.CONTENT_KIND_ANSWER, content));
+        }
+      }
     }
-    String content = delta.getString("content");
-    if (content != null && !content.isEmpty()) {
-      return Result.of(StreamProto.ContentKind.CONTENT_KIND_ANSWER, content);
+    String finishReason = choice.getString("finish_reason");
+    if (finishReason == null) {
+      return new Result(deltas, false, false, null);
     }
-    return Result.empty();
+    return switch (finishReason) {
+      case "stop", "end_turn", "stop_sequence" -> new Result(deltas, true, false, null);
+      case "length", "content_filter" -> new Result(deltas, false, true, "finish_reason=" + finishReason);
+      default -> new Result(deltas, false, false, null);
+    };
   }
 
   private static String firstNonEmpty(String a, String b) {

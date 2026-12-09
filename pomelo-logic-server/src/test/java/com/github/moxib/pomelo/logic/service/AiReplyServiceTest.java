@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.logic.service;
 
 import com.github.moxib.pomelo.llm.LlmClient;
 import com.github.moxib.pomelo.llm.LlmMessage;
+import com.github.moxib.pomelo.llm.StreamAbortedException;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.infrastructure.AiStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.InMemoryStreamStateStore;
@@ -59,13 +60,14 @@ class AiReplyServiceTest {
   private static final class RecordingRepo implements MessageRepository {
     final List<MessageRecord> saved = new CopyOnWriteArrayList<>();
     volatile boolean conflict;
+    volatile boolean saveFails;
 
     @Override public Future<Boolean> save(MessageRecord record) { return Future.succeededFuture(true); }
 
     @Override
     public Future<Boolean> saveIdempotent(MessageRecord record) {
       saved.add(record);
-      return Future.succeededFuture(!conflict);
+      return saveFails ? Future.failedFuture("db down") : Future.succeededFuture(!conflict);
     }
 
     @Override public Future<Void> batchUpdateStatus(long recipientId, List<Long> messageIds, int newStatus) { return Future.succeededFuture(); }
@@ -302,6 +304,35 @@ class AiReplyServiceTest {
     MessageRecord record = repo.saved.get(0);
     assertTrue(record.getContent().contains("AI 暂时不可用"));
     assertEquals(MSG_TYPE_MARKDOWN_VALUE, record.getMsgType());
+  }
+
+  @Test
+  @DisplayName("流被截断：不落半截回答、不写记忆，释放锁并推中断提示")
+  void truncatedStreamIsNotPersisted() throws Exception {
+    LlmClient aborted = new LlmClient() {
+      @Override
+      public void stream(List<LlmMessage> history, String userText, Listener listener) {
+        listener.onDelta(CONTENT_KIND_ANSWER, "半截");
+        listener.onError(new StreamAbortedException("模型流在结束标记前中断"));
+      }
+    };
+    service(aborted).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    await(() -> aiStore.slotReleased);
+
+    assertTrue(repo.saved.isEmpty(), "截断内容不能作为正式消息落库");
+    assertTrue(aiStore.appended.isEmpty(), "截断内容不能写入对话记忆");
+    assertTrue(chunks().stream().anyMatch(c -> c.getDelta().contains("回复已中断")));
+  }
+
+  @Test
+  @DisplayName("落库失败：仍释放单流锁，不写对话记忆")
+  void persistFailureReleasesLock() throws Exception {
+    repo.saveFails = true;
+    service(new ScriptedLlm().answer("答案")).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    await(() -> aiStore.slotReleased);
+
+    assertTrue(aiStore.appended.isEmpty(), "落库失败不应入档");
+    assertFalse(aiStore.wrongTokenRelease, "释放必须使用自己的令牌");
   }
 
   @Test

@@ -100,7 +100,7 @@ Generated Java classes are output to `src/main/java/com/github/moxib/pomelo/prot
 
 ### Distributed ID Generation
 
-`RedisIdGenerator` implements `IdGenerator` using a Redisson-inspired approach: pre-allocates ID batches locally via Lua scripts on Redis, serves from `AtomicLong` until exhausted, then fetches the next batch. Default allocation size is 5000.
+`SnowflakeIdGenerator` produces message and user IDs locally (timestamp + worker ID + sequence). Worker IDs are resolved via `WorkerIdResolver` from an environment variable or a Redis lease. Sequence numbers are allocated by seqsvr, not by a local Redis generator.
 
 ## Key Constraints
 

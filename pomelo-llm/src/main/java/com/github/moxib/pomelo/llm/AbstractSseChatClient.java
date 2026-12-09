@@ -5,6 +5,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
@@ -16,6 +17,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 流式对话客户端骨架：把「发请求 → 读 SSE → 解析成增量」的公共部分收口，
@@ -62,10 +64,13 @@ public abstract class AbstractSseChatClient implements LlmClient {
   @Override
   public void stream(List<LlmMessage> history, String userText, Listener listener) {
     AtomicBoolean finished = new AtomicBoolean(false);
+    AtomicReference<HttpClientRequest> activeRequest = new AtomicReference<>();
     long watchdog = vertx.setTimer(STREAM_TIMEOUT_MS, t -> {
       if (finished.compareAndSet(false, true)) {
         LOG.warn("流式请求超时（{}ms）: {}", STREAM_TIMEOUT_MS, baseUrl + endpointPath());
-        listener.onError(new IllegalStateException("模型响应超时"));
+        // 只回调不中止时，供应商持续发心跳会让连接永不释放、解析缓冲继续增长
+        abort(activeRequest.get());
+        listener.onError(new StreamAbortedException("模型响应超时"));
       }
     });
     // 终态收口：先到者生效并取消看门狗，后续事件全部忽略
@@ -100,8 +105,15 @@ public abstract class AbstractSseChatClient implements LlmClient {
         return;
       }
       StreamParser.Result result = streamParser.onEvent(event, data);
+      if (result.truncated()) {
+        settle.run();
+        abort(activeRequest.get());
+        listener.onError(new StreamAbortedException("模型输出被截断: " + result.error()));
+        return;
+      }
       if (result.error() != null) {
         settle.run();
+        abort(activeRequest.get());
         listener.onError(new IllegalStateException("模型返回错误: " + result.error()));
         return;
       }
@@ -121,6 +133,12 @@ public abstract class AbstractSseChatClient implements LlmClient {
         listener.onError(e);
       })
       .onSuccess(req -> {
+        activeRequest.set(req);
+        if (finished.get()) {
+          // 看门狗先到：请求此时才创建，不能再发出去
+          abort(req);
+          return;
+        }
         req.putHeader("Content-Type", "application/json")
           .putHeader("Accept", "text/event-stream");
         requestHeaders().forEach(req::putHeader);
@@ -153,12 +171,24 @@ public abstract class AbstractSseChatClient implements LlmClient {
       }
     });
     resp.endHandler(v -> {
-      // 部分网关不发 [DONE]/message_stop，正常关闭连接即视为完成
+      // 连接关闭前没收到 [DONE] / message_stop / 终态 finish_reason：
+      // 说明流被截断，不能当作正常完成把半截回答落库
       if (finished.compareAndSet(false, true)) {
         vertx.cancelTimer(watchdog);
-        listener.onFinished();
+        listener.onError(new StreamAbortedException("模型流在结束标记前中断"));
       }
     });
+  }
+
+  private static void abort(HttpClientRequest req) {
+    if (req == null) {
+      return;
+    }
+    try {
+      req.reset();
+    } catch (RuntimeException e) {
+      LOG.debug("中止模型请求失败: {}", e.getMessage());
+    }
   }
 
   @Override

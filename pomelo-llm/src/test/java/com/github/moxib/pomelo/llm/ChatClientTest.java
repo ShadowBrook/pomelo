@@ -183,6 +183,25 @@ class ChatClientTest {
   }
 
   @Test
+  @DisplayName("连接在 [DONE] 前关闭：onError，不把半截回答当正常完成")
+  void prematureCloseSurfacesAsError() throws Exception {
+    sseBody = String.join("\n\n",
+      "data: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}",
+      "");
+    OpenAiCompatibleClient client = new OpenAiCompatibleClient(
+      vertx, baseUrl(), "sk-test", "m", "");
+    Collector c = new Collector();
+
+    client.stream(List.of(), "提问", c);
+    assertTrue(c.await(), "截断也应终态");
+    client.close();
+
+    assertNotNull(c.error.get());
+    assertTrue(c.error.get() instanceof StreamAbortedException, "应识别为流中断");
+    assertEquals(0, c.finished.get());
+  }
+
+  @Test
   @DisplayName("流内 error 事件：onError 且不再 finished")
   void inStreamErrorEvent() throws Exception {
     sseBody = String.join("\n\n",

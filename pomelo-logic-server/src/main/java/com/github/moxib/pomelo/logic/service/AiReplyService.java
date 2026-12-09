@@ -6,6 +6,7 @@ import com.github.moxib.pomelo.logic.infrastructure.StreamStateStore;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
 import com.github.moxib.pomelo.llm.LlmClient;
 import com.github.moxib.pomelo.llm.LlmMessage;
+import com.github.moxib.pomelo.llm.StreamAbortedException;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.model.PushEnvelope;
 import com.github.moxib.pomelo.proto.stream.StreamProto;
@@ -179,16 +180,41 @@ public class AiReplyService {
       public void onFinished() {
         flush.run();
         finish(botId, userId, streamId, slotToken, userText, answerAll.toString(), "ok")
-          .onComplete(ar -> promise.complete());
+          .onComplete(ar -> {
+            if (ar.failed()) {
+              promise.fail(ar.cause());
+            } else {
+              promise.complete();
+            }
+          });
       }
 
       @Override
       public void onError(Throwable t) {
         flush.run();
+        if (t instanceof StreamAbortedException) {
+          // 超时/连接提前关闭/供应商明确截断：半截回答不能落库占正式消息
+          LOG.warn("服务端代答中断，不落库: streamId={} {}", streamId, t.getMessage());
+          pushChunk(botId, userId, streamId, seqNo[0]++,
+            StreamProto.ContentKind.CONTENT_KIND_ANSWER_VALUE, "（回复已中断，请重试）");
+          streamStateStore.clear(streamId).otherwise(v -> null)
+            .compose(v -> aiStateStore.releaseStreamSlot(userId, slotToken))
+            .onComplete(ar -> {
+              metric("aborted");
+              promise.complete();
+            });
+          return;
+        }
         LOG.warn("服务端代答模型报错: streamId={} {}", streamId, t.getMessage());
         String text = answerAll.isEmpty() ? FALLBACK_TEXT : answerAll.toString();
         finish(botId, userId, streamId, slotToken, userText, text, "model_error")
-          .onComplete(ar -> promise.complete());
+          .onComplete(ar -> {
+            if (ar.failed()) {
+              promise.fail(ar.cause());
+            } else {
+              promise.complete();
+            }
+          });
       }
     });
     return promise.future();
@@ -231,11 +257,12 @@ public class AiReplyService {
         .build()))
       .compose(inserted -> streamStateStore.clear(streamId).otherwise(v -> null)
         .compose(v -> aiStateStore.appendHistory(userId, userText, persistText, config.historyTurns()))
-        .otherwise(v -> null)
-        .onComplete(v -> {
-          aiStateStore.releaseStreamSlot(userId, slotToken);
-          metric(outcome);
-        }))
+        .otherwise(v -> null))
+      .onComplete(ar -> {
+        // 落库失败也必须释放单流锁，否则该用户要等 TTL 才能再次提问
+        aiStateStore.releaseStreamSlot(userId, slotToken);
+        metric(ar.succeeded() ? outcome : "persist_error");
+      })
       .mapEmpty();
   }
 

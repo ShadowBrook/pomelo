@@ -168,6 +168,8 @@ public Future<Boolean> isMember(long groupId, long userId) {
     @Override public Future<Void> createGroup(GroupInfo group) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<java.util.List<GroupInfo>> findGroupsByUserId(long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Void> addMember(long id, long groupId, long userId, int role, long now) { return Future.failedFuture(new UnsupportedOperationException()); }
+    @Override public Future<Boolean> addMemberIfCapacity(long id, long groupId, long userId, int role, long now) { return Future.failedFuture(new UnsupportedOperationException()); }
+    @Override public Future<Boolean> userExists(long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Void> removeMember(long groupId, long userId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Map<Long, Long>> findMemberReadStates(long groupId) { return Future.failedFuture(new UnsupportedOperationException()); }
     @Override public Future<Boolean> isMuted(long groupId, long userId) { return Future.failedFuture(new UnsupportedOperationException()); }

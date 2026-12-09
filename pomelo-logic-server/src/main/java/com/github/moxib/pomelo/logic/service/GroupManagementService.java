@@ -159,24 +159,38 @@ public class GroupManagementService extends ServiceBase {
         return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
           ErrorCode.NOT_FOUND, "群不存在"));
       }
-      return groupRepo.isMember(numericGroupId, operatorNumericId).compose(operatorIsMember -> {
-        if (!operatorIsMember) {
+      return groupRepo.findMembers(numericGroupId).compose(members -> {
+        GroupMemberRecord operator = findMember(members, operatorNumericId);
+        if (operator == null || operator.getRole() < ROLE_ADMIN) {
           return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
-            ErrorCode.UNAUTHORIZED, "你不是该群成员，无权邀请"));
+            ErrorCode.UNAUTHORIZED, "仅群主/管理员可以邀请成员"));
         }
-        return groupRepo.isFriend(operatorNumericId, inviteeNumericId).compose(isFriend -> {
-          if (!isFriend) {
+        if (findMember(members, inviteeNumericId) != null) {
+          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+            ErrorCode.CONFLICT, "用户已在群中"));
+        }
+        if (members.size() >= group.getMaxMembers()) {
+          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+            ErrorCode.CONFLICT, "群成员已满"));
+        }
+        return groupRepo.userExists(inviteeNumericId).compose(exists -> {
+          if (!exists) {
             return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
-              ErrorCode.UNAUTHORIZED, "只能邀请好友入群"));
+              ErrorCode.NOT_FOUND, "用户不存在"));
           }
-          return groupRepo.isMember(numericGroupId, inviteeNumericId).compose(alreadyMember -> {
-            if (alreadyMember) {
+          return groupRepo.isFriend(operatorNumericId, inviteeNumericId).compose(isFriend -> {
+            if (!isFriend) {
               return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
-                ErrorCode.CONFLICT, "用户已在群中"));
+                ErrorCode.UNAUTHORIZED, "只能邀请好友入群"));
             }
             long now = System.currentTimeMillis();
-            return groupRepo.addMember(snowflake.nextId(), numericGroupId, inviteeNumericId, ROLE_MEMBER, now)
-              .map(v -> {
+            return groupRepo.addMemberIfCapacity(snowflake.nextId(), numericGroupId,
+                inviteeNumericId, ROLE_MEMBER, now)
+              .map(added -> {
+                if (!added) {
+                  return buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+                    ErrorCode.CONFLICT, "群成员已满或用户已在群中");
+                }
                 pushMemberChangeNotify(numericGroupId, inviteeNumericId, operatorNumericId,
                   GroupMgmtProto.GroupMemberChangeNotify.ChangeType.INVITED);
                 GroupMgmtProto.InviteToGroupResp respBody = GroupMgmtProto.InviteToGroupResp.newBuilder()

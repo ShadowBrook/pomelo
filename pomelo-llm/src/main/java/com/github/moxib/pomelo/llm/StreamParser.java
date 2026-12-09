@@ -14,25 +14,34 @@ public interface StreamParser {
   record Delta(StreamProto.ContentKind kind, String text) {
   }
 
-  /** 单事件解析结果 */
-  record Result(List<Delta> deltas, boolean done, String error) {
+  /**
+   * 单事件解析结果。
+   *
+   * @param truncated 供应商明确表示输出被截断（finish_reason=length 等）；
+   *                  调用方必须按失败处理，不能当正常完成
+   */
+  record Result(List<Delta> deltas, boolean done, boolean truncated, String error) {
 
     public static Result empty() {
-      return new Result(List.of(), false, null);
+      return new Result(List.of(), false, false, null);
     }
 
     public static Result of(StreamProto.ContentKind kind, String text) {
       return text == null || text.isEmpty()
         ? empty()
-        : new Result(List.of(new Delta(kind, text)), false, null);
+        : new Result(List.of(new Delta(kind, text)), false, false, null);
     }
 
     public static Result finished() {
-      return new Result(List.of(), true, null);
+      return new Result(List.of(), true, false, null);
+    }
+
+    public static Result truncated(String reason) {
+      return new Result(List.of(), false, true, reason);
     }
 
     public static Result error(String message) {
-      return new Result(List.of(), false, message);
+      return new Result(List.of(), false, false, message);
     }
   }
 
