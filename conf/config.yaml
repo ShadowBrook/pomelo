@@ -24,7 +24,6 @@ redis:
   uri: "redis://redis:6379"
   maxPoolSize: 64
   maxWaitingHandlers: 512
-  onlineSetKey: "im:online:users"
   cm:
     endpoint: "redis://redis:6379"
 

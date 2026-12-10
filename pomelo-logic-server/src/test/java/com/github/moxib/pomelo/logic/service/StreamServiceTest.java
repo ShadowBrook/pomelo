@@ -403,4 +403,18 @@ class StreamServiceTest {
     assertTrue(repo.idempotentSaves.isEmpty(), "不应落空消息");
     assertTrue(pushed.isEmpty());
   }
+
+  @Test
+  @DisplayName("流已被服务端代答抢先认领时，拒绝迟到恢复的 bot 上行（返回 404 使其立即停发）")
+  void rejectsBotPublishWhenStreamAlreadyClaimedByServerFallback() throws Exception {
+    long streamId = givenRegisteredStream(BOT_ID, USER_ID);
+    stateStore.tryClaim(streamId, StreamStateStore.OWNER_SERVER)
+      .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    StreamProto.StreamPublishResp resp = processAndWait(service,
+      publishReq(BOT_ID, streamId, USER_ID, 0, "迟到分片", null, false));
+
+    assertEquals(404, resp.getCode(), "返回 NOT_FOUND 使 bot StreamSession 立即终止本条流");
+    assertTrue(pushed.isEmpty(), "已被服务端接管的流不应再转推 bot 分片");
+  }
 }

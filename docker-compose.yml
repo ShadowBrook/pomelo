@@ -117,6 +117,11 @@ services:
         condition: service_healthy
       pomelo:
         condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:10104/health >/dev/null || wget -qO- http://127.0.0.1:10104/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks:
       - pomelo-net
@@ -239,6 +244,11 @@ services:
     depends_on:
       redis: { condition: service_healthy }
       seqsvr-store-1: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:10106/health >/dev/null || wget -qO- http://127.0.0.1:10106/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks: [pomelo-net]
 
@@ -252,7 +262,12 @@ services:
       JAVA_OPTS: "-Xms256m -Xmx512m -Dseqsvr.nodeId=alloc-1 -Dseqsvr.mediate.enabled=true -Dseqsvr.store.replicas=seqsvr.store.store-1,seqsvr.store.store-2,seqsvr.store.store-3 -Dseqsvr.store.w=2 -Dseqsvr.store.r=2"
     depends_on:
       redis: { condition: service_healthy }
-      seqsvr-mediate: { condition: service_started }
+      seqsvr-mediate: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:10105/health >/dev/null || wget -qO- http://127.0.0.1:10105/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks: [pomelo-net]
 
@@ -264,7 +279,12 @@ services:
       JAVA_OPTS: "-Xms256m -Xmx512m -Dseqsvr.nodeId=alloc-2 -Dseqsvr.mediate.enabled=true -Dseqsvr.store.replicas=seqsvr.store.store-1,seqsvr.store.store-2,seqsvr.store.store-3 -Dseqsvr.store.w=2 -Dseqsvr.store.r=2"
     depends_on:
       redis: { condition: service_healthy }
-      seqsvr-mediate: { condition: service_started }
+      seqsvr-mediate: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:10105/health >/dev/null || wget -qO- http://127.0.0.1:10105/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks: [pomelo-net]
 

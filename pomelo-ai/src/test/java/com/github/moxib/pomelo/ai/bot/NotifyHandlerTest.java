@@ -140,4 +140,29 @@ class NotifyHandlerTest {
     assertEquals(1, llm.called.getCount(), "不应触发 LLM");
     assertEquals(0, handler.activeSessions());
   }
+
+  @Test
+  @DisplayName("Markdown 类型（msgType=10）的用户提问同样被认领，且受 maxConcurrentStreams 上限保护")
+  void claimsMarkdownAndEnforcesMaxConcurrentStreams() throws Exception {
+    CapturingLlm llm = new CapturingLlm();
+    AiBotConfig config = new AiBotConfig(
+      "http://127.0.0.1:8888", "127.0.0.1", 9000, false,
+      "bot", "pass", "echo",
+      "https://api.deepseek.com", "", "deepseek-chat",
+      "", 2048, "2023-06-01", 40, 1, 6, false, false);
+    NotifyHandler handler = new NotifyHandler(vertx, config, llm,
+      () -> BOT_ID,
+      chunk -> Future.succeededFuture(StreamProto.StreamPublishResp.newBuilder().setCode(0).build()));
+
+    // msgType=10 (MARKDOWN) 应被认领
+    handler.handle(c2cNotifyFrame(USER_ID, BOT_ID, "**粗体问题**", String.valueOf(STREAM_ID), 10));
+    assertTrue(llm.called.await(5, TimeUnit.SECONDS));
+    assertEquals("**粗体问题**", llm.lastText.get());
+    assertEquals(1, handler.activeSessions());
+
+    // maxConcurrentStreams=1 已占满时，新流应被保护性跳过
+    handler.handle(c2cNotifyFrame(USER_ID, BOT_ID, "超出并发上限", String.valueOf(STREAM_ID + 1), 1));
+    assertEquals(1, handler.activeSessions(), "超出并发上限的新流不应继续堆积");
+    assertEquals("**粗体问题**", llm.lastText.get());
+  }
 }

@@ -4,7 +4,9 @@ import com.github.moxib.pomelo.seqsvr.proto.RangeId;
 import com.github.moxib.pomelo.seqsvr.proto.Router;
 import com.github.moxib.pomelo.seqsvr.rpc.SeqSvrAddresses;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.VerticleBase;
+import io.vertx.core.WorkerExecutor;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
@@ -28,6 +30,7 @@ import java.nio.file.Path;
  * <p>
  * 除共享地址外，还按 replicaId 注册副本专属地址（{@code seqsvr.store.<replicaId>.*}），
  * 供 NRW 多副本客户端逐副本读写（Phase 5）。
+ * 磁盘刷盘（force/fsync）统一交由单线程有序 WorkerExecutor 执行，避免 I/O 抖动阻塞 EventLoop 影响租约读请求。
  */
 public class StoreVerticle extends VerticleBase {
 
@@ -35,6 +38,7 @@ public class StoreVerticle extends VerticleBase {
 
   private final StoreConfig config;
   private StoreManager storeManager;
+  private WorkerExecutor ioExecutor;
 
   public StoreVerticle() {
     this.config = StoreConfig.fromConfig();
@@ -50,6 +54,7 @@ public class StoreVerticle extends VerticleBase {
       Files.createDirectories(Path.of(config.dataDir()));
       RangeId setId = new RangeId(config.setIdBegin(), config.setIdSize());
       storeManager = new StoreManager(setId, config.dataDir());
+      ioExecutor = vertx.createSharedWorkerExecutor("seqsvr-store-io-" + config.replicaId(), 1);
 
       // 共享地址（单副本客户端 / 兜底）
       registerConsumer(SeqSvrAddresses.STORE_LOAD_MAX_SEQS, this::onLoadMaxSeqs);
@@ -72,7 +77,7 @@ public class StoreVerticle extends VerticleBase {
     }
   }
 
-  private void registerConsumer(String address, io.vertx.core.Handler<Message<Object>> handler) {
+  private void registerConsumer(String address, Handler<Message<Object>> handler) {
     vertx.eventBus().consumer(address, handler);
   }
 
@@ -92,8 +97,12 @@ public class StoreVerticle extends VerticleBase {
     JsonObject body = (JsonObject) msg.body();
     int id = body.getInteger("id");
     long maxSeq = body.getLong("maxSeq");
-    long aligned = storeManager.setSectionMaxSeq(id, maxSeq);
-    msg.reply(new JsonObject().put("v", aligned));
+    ioExecutor.executeBlocking(() -> storeManager.setSectionMaxSeq(id, maxSeq), true)
+      .onSuccess(aligned -> msg.reply(new JsonObject().put("v", aligned)))
+      .onFailure(err -> {
+        LOG.error("saveMaxSeq failed: id={} maxSeq={}", id, maxSeq, err);
+        msg.fail(500, err.getMessage());
+      });
   }
 
   private void onLoadRouteTable(Message<Object> msg) {
@@ -102,25 +111,31 @@ public class StoreVerticle extends VerticleBase {
 
   private void onSaveRouteTable(Message<Object> msg) {
     Router router = ((JsonObject) msg.body()).mapTo(Router.class);
-    try {
-      storeManager.saveCacheRouter(router);
-      msg.reply(new JsonObject().put("ok", true));
-    } catch (IOException e) {
-      LOG.error("saveRouteTable failed: version={}", router.getVersion(), e);
-      msg.fail(500, e.getMessage());
-    }
+    ioExecutor.executeBlocking(() -> {
+        storeManager.saveCacheRouter(router);
+        return Boolean.TRUE;
+      }, true)
+      .onSuccess(v -> msg.reply(new JsonObject().put("ok", true)))
+      .onFailure(err -> {
+        int code = err instanceof IllegalArgumentException ? 400 : 500;
+        LOG.error("saveRouteTable failed: version={}", router.getVersion(), err);
+        msg.fail(code, err.getMessage());
+      });
   }
 
   @Override
   public Future<?> stop() {
-    if (storeManager != null) {
-      try {
-        storeManager.close();
-      } catch (IOException e) {
-        LOG.warn("Error closing StoreManager", e);
+    Future<Void> closeIo = ioExecutor != null ? ioExecutor.close() : Future.succeededFuture();
+    return closeIo.eventually(() -> {
+      if (storeManager != null) {
+        try {
+          storeManager.close();
+        } catch (IOException e) {
+          LOG.warn("Error closing StoreManager", e);
+        }
       }
-    }
-    LOG.info("StoreVerticle stopped: replicaId={}", config.replicaId());
-    return Future.succeededFuture();
+      LOG.info("StoreVerticle stopped: replicaId={}", config.replicaId());
+      return Future.succeededFuture();
+    });
   }
 }

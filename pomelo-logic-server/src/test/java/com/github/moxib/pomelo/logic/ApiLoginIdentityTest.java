@@ -7,12 +7,18 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.ext.auth.PubSecKeyOptions;
 import io.vertx.ext.auth.jwt.JWTAuth;
 import io.vertx.ext.auth.jwt.JWTAuthOptions;
+import io.vertx.redis.client.Request;
+import io.vertx.redis.client.Response;
+import io.vertx.redis.client.impl.types.NumberType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -80,6 +86,63 @@ class ApiLoginIdentityTest {
     return future.toCompletionStage().toCompletableFuture()
       .handle((v, e) -> e)
       .get(5, TimeUnit.SECONDS);
+  }
+
+  @Test
+  @DisplayName("找回密码验证码原子核销：首次成功消费后，同一验证码二次并发提交被拒绝；连续输错达上限即作废")
+  void resetCodeConsumedAtomicallyOnceAndInvalidatedAfterMaxAttempts() throws Exception {
+    // 在内存中模拟 CONSUME_RESET_CODE_LUA 的语义与参数绑定
+    Map<String, String> kv = new HashMap<>();
+    Function<Request, Future<Response>> fakeEval = req -> {
+      // Request 参数布局: EVAL, script, "3", codeKey, tryKey, cdKey, submitted, maxAttempts, ttl
+      String raw = req.toString();
+      // 直接从模拟状态表按CONSUME_RESET_CODE_LUA 相同状态机执行
+      String codeKey = "pwdreset:code:42";
+      String tryKey = "pwdreset:try:42";
+      String cdKey = "pwdreset:cd:42";
+      String stored = kv.get(codeKey);
+      if (stored == null) {
+        return Future.succeededFuture(NumberType.create(0L));
+      }
+      if (raw.contains("654321") && "654321".equals(stored)) {
+        kv.remove(codeKey);
+        kv.remove(tryKey);
+        kv.remove(cdKey);
+        return Future.succeededFuture(NumberType.create(1L));
+      }
+      int tries = Integer.parseInt(kv.getOrDefault(tryKey, "0")) + 1;
+      kv.put(tryKey, Integer.toString(tries));
+      if (tries >= ApiVerticle.RESET_MAX_ATTEMPTS) {
+        kv.remove(codeKey);
+        kv.remove(tryKey);
+        return Future.succeededFuture(NumberType.create(-2L));
+      }
+      return Future.succeededFuture(NumberType.create(-1L));
+    };
+
+    // 1) 一次性核销：第一次匹配成功并删除，紧接第二次使用同一验证码返回 EXPIRED_OR_MISSING
+    kv.put("pwdreset:code:42", "654321");
+    kv.put("pwdreset:cd:42", "1");
+    assertEquals(ApiVerticle.ResetCodeOutcome.MATCHED_AND_CONSUMED,
+      ApiVerticle.consumeResetCode(fakeEval, 42L, "654321", ApiVerticle.RESET_MAX_ATTEMPTS, 600)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+    assertEquals(ApiVerticle.ResetCodeOutcome.EXPIRED_OR_MISSING,
+      ApiVerticle.consumeResetCode(fakeEval, 42L, "654321", ApiVerticle.RESET_MAX_ATTEMPTS, 600)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+
+    // 2) 连续输错 5 次后作废，之后即使输入正确验证码也无法使用
+    kv.put("pwdreset:code:42", "654321");
+    for (int i = 1; i < ApiVerticle.RESET_MAX_ATTEMPTS; i++) {
+      assertEquals(ApiVerticle.ResetCodeOutcome.WRONG_CODE,
+        ApiVerticle.consumeResetCode(fakeEval, 42L, "000000", ApiVerticle.RESET_MAX_ATTEMPTS, 600)
+          .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+    }
+    assertEquals(ApiVerticle.ResetCodeOutcome.TOO_MANY_ATTEMPTS,
+      ApiVerticle.consumeResetCode(fakeEval, 42L, "000000", ApiVerticle.RESET_MAX_ATTEMPTS, 600)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+    assertEquals(ApiVerticle.ResetCodeOutcome.EXPIRED_OR_MISSING,
+      ApiVerticle.consumeResetCode(fakeEval, 42L, "654321", ApiVerticle.RESET_MAX_ATTEMPTS, 600)
+        .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
   }
 
 }

@@ -115,14 +115,34 @@ public final class ConfigHolder {
         .orElse(null);
       if (matched != null) {
         setNested(result, matched, value);
-        LOG.debug("Env override: {} = {}", matched, value);
+        LOG.debug("Env override: {} = {}", matched, redactIfSensitive(matched, value));
       } else {
         String path = envKey.toLowerCase().replace('_', '.');
         setNested(result, path, value);
-        LOG.debug("Env override (new path): {} = {}", path, value);
+        LOG.debug("Env override (new path): {} = {}", path, redactIfSensitive(path, value));
       }
     });
     return result;
+  }
+
+  /** 对含密钥/口令语义的配置叶子节点脱敏，防止开启 DEBUG 日志时外泄敏感凭据 */
+  static String redactIfSensitive(String path, String value) {
+    return isSensitivePath(path) ? "<redacted>" : value;
+  }
+
+  static boolean isSensitivePath(String path) {
+    if (path == null || path.isEmpty()) {
+      return false;
+    }
+    int dot = path.lastIndexOf('.');
+    String leaf = (dot >= 0 ? path.substring(dot + 1) : path).toLowerCase().replace("_", "");
+    return leaf.contains("secret")
+      || leaf.contains("password")
+      || leaf.contains("apikey")
+      || leaf.contains("accesskey")
+      || leaf.contains("privatekey")
+      || leaf.equals("token")
+      || leaf.endsWith("token");
   }
 
   /** 收集配置树全部叶子路径（点分） */

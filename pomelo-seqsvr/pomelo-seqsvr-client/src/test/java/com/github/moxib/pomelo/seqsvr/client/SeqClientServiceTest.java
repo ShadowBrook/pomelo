@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -263,5 +264,69 @@ class SeqClientServiceTest {
     assertEquals(400L, seq);
     assertTrue(elapsed >= delayMs,
       "重试应被 retryAfterMs 推迟: elapsed=" + elapsed + "ms, delay=" + delayMs + "ms");
+  }
+
+  @Test
+  @DisplayName("并发触发 Mediate 路由拉取时单飞合并为一次请求，避免路由风暴")
+  void testMediatePullSingleFlightDeduplication() throws Exception {
+    Router v2Router = new Router(2, Collections.singletonList(
+      new RouterNode("node-B", "127.0.0.1", 0,
+        Collections.singletonList(new RangeId(0, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE)))));
+    Router v9Router = new Router(9, Collections.singletonList(
+      new RouterNode("node-C", "127.0.0.1", 0,
+        Collections.singletonList(new RangeId(0, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE)))));
+    Router stale = new Router(6, Collections.singletonList(
+      new RouterNode("node-A", "127.0.0.1", 0,
+        Collections.singletonList(new RangeId(0, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE)))));
+
+    AtomicInteger mediateCalls = new AtomicInteger();
+    vertx.eventBus().consumer(SeqSvrAddresses.allocNodeFetchNext("node-A"), msg ->
+      msg.reply(new JsonObject()
+        .put("code", SeqSvrConstants.ALLOC_CODE_ROUTE_OUTDATED)
+        .put("message", "not owned by node-A")
+        .put("router", JsonObject.mapFrom(v2Router))));
+    vertx.eventBus().consumer(SeqSvrAddresses.allocNodeFetchNext("node-B"), msg ->
+      msg.reply(new JsonObject()
+        .put("code", SeqSvrConstants.ALLOC_CODE_ROUTE_OUTDATED)
+        .put("message", "not owned by node-B")
+        .put("router", JsonObject.mapFrom(v2Router))));
+    vertx.eventBus().consumer(SeqSvrAddresses.MEDIATE_GET_ROUTER, msg -> {
+      mediateCalls.incrementAndGet();
+      vertx.setTimer(80, t -> msg.reply(new JsonObject().put("router", JsonObject.mapFrom(v9Router))));
+    });
+    vertx.eventBus().consumer(SeqSvrAddresses.allocNodeFetchNext("node-C"), msg ->
+      msg.reply(new JsonObject().put("code", SeqSvrConstants.ALLOC_CODE_OK).put("seq", 500L)));
+
+    SeqClientService client = new SeqClientService(vertx, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE, 1000L);
+    client.setRouter(stale);
+
+    Future<Long> f1 = client.fetchNextSequence(101L);
+    Future<Long> f2 = client.fetchNextSequence(202L);
+    Future<Long> f3 = client.fetchNextSequence(303L);
+    assertEquals(500L, awaitLong(f1));
+    assertEquals(500L, awaitLong(f2));
+    assertEquals(500L, awaitLong(f3));
+    assertEquals(1, mediateCalls.get(), "并发路由风暴下向 Mediate 拉取路由表应合并为单飞 1 次");
+  }
+
+  @Test
+  @DisplayName("下游发号节点挂起时按配置的显式短超时快速失败")
+  void testRpcTimeoutFailsFast() throws Exception {
+    // 监听但不回复，模拟下游节点假死
+    vertx.eventBus().consumer(SeqSvrAddresses.ALLOC_FETCH_NEXT, msg -> {
+      // hang
+    });
+
+    SeqClientService client = new SeqClientService(vertx, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE, 80L);
+    long start = System.currentTimeMillis();
+    CountDownLatch done = new CountDownLatch(1);
+    AtomicReference<Throwable> err = new AtomicReference<>();
+    client.fetchNextSequence(999L).onComplete(ar -> {
+      err.set(ar.cause());
+      done.countDown();
+    });
+    assertTrue(done.await(2, TimeUnit.SECONDS), "显式短超时应在 2s 内完成失败返回");
+    assertNotNull(err.get());
+    assertTrue(System.currentTimeMillis() - start < 1500, "总耗时应受短超时约束");
   }
 }

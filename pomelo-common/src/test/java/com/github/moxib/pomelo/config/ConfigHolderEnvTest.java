@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * POMELO_* 环境变量覆盖的路径匹配测试。
@@ -62,5 +64,24 @@ class ConfigHolderEnvTest {
   void noEnvKeepsBase() {
     JsonObject out = ConfigHolder.applyEnv(base(), Map.of());
     assertEquals("http://localhost:9002", out.getJsonObject("media").getString("publicEndpoint"));
+  }
+
+  @Test
+  @DisplayName("敏感配置路径在调试日志中自动脱敏，普通配置保持原值")
+  void sensitivePathsAreRedactedInDebugOutput() {
+    assertTrue(ConfigHolder.isSensitivePath("jwt.secret"));
+    assertTrue(ConfigHolder.isSensitivePath("database.password"));
+    assertTrue(ConfigHolder.isSensitivePath("ai.apiKey"));
+    assertTrue(ConfigHolder.isSensitivePath("ai.botPassword"));
+    assertTrue(ConfigHolder.isSensitivePath("media.accessKey"));
+    assertTrue(ConfigHolder.isSensitivePath("media.secretKey"));
+    assertTrue(ConfigHolder.isSensitivePath("livekit.secret"));
+    assertEquals("<redacted>", ConfigHolder.redactIfSensitive("jwt.secret", "super-secret"));
+
+    // 非敏感但名字相近的运维参数不应被误伤脱敏
+    assertFalse(ConfigHolder.isSensitivePath("jwt.ttlSeconds"));
+    assertFalse(ConfigHolder.isSensitivePath("livekit.tokenTtlSeconds"));
+    assertFalse(ConfigHolder.isSensitivePath("gateway.auth.timeoutMs"));
+    assertEquals("86400", ConfigHolder.redactIfSensitive("jwt.ttlSeconds", "86400"));
   }
 }

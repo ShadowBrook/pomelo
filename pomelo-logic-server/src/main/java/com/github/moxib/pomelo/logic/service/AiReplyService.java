@@ -100,23 +100,36 @@ public class AiReplyService {
    * @param userText 用户消息正文
    */
   public void answer(long botId, long userId, long streamId, String userText) {
-    aiStateStore.tryAcquireDailyQuota(userId, config.dailyQuota())
-      .compose(ok -> {
-        if (!ok) {
-          LOG.info("AI 日配额已用尽: userId={} limit={}", userId, config.dailyQuota());
-          metric("quota");
-          return notice(botId, userId, streamId,
-            "今日 AI 使用次数已用完（" + config.dailyQuota() + " 次/天），明天再来吧。");
+    // 1) 原子认领流归属：若在线 bot 已抢先上行认领则立即放弃，消除上下线抖动窗口的双路回复
+    streamStateStore.tryClaim(streamId, StreamStateStore.OWNER_SERVER)
+      .otherwise(StreamStateStore.ClaimResult.NOT_FOUND)
+      .compose(claim -> {
+        if (claim == StreamStateStore.ClaimResult.CONFLICT) {
+          LOG.info("流已由在线 bot 认领，跳过服务端代答: userId={} streamId={}", userId, streamId);
+          metric("bot_claimed");
+          return Future.succeededFuture();
         }
+        // 2) 先抢单流锁再扣日配额：避免"上一条还在生成中"的并发请求白扣用户当日配额
         return aiStateStore.tryAcquireStreamSlot(userId, config.inflightTtlMs())
           .compose(token -> {
-            // 没抢到锁：锁属于正在生成的那条流，这里只告知、不释放
+            // 没抢到锁：锁属于正在生成的那条流，这里只告知、不释放且不扣配额
             if (token == null) {
               LOG.info("该用户已有生成中的回复，跳过: userId={} streamId={}", userId, streamId);
               metric("busy");
               return notice(botId, userId, streamId, "上一条还在生成中，请稍候再试。");
             }
-            return generate(botId, userId, streamId, userText, token)
+            return aiStateStore.tryAcquireDailyQuota(userId, config.dailyQuota())
+              .compose(ok -> {
+                if (!ok) {
+                  LOG.info("AI 日配额已用尽: userId={} limit={}", userId, config.dailyQuota());
+                  metric("quota");
+                  return aiStateStore.releaseStreamSlot(userId, token)
+                    .otherwise(v -> null)
+                    .compose(v -> notice(botId, userId, streamId,
+                      "今日 AI 使用次数已用完（" + config.dailyQuota() + " 次/天），明天再来吧。"));
+                }
+                return generate(botId, userId, streamId, userText, token);
+              })
               .onFailure(e -> aiStateStore.releaseStreamSlot(userId, token));
           });
       })
@@ -235,12 +248,15 @@ public class AiReplyService {
   private Future<Void> finish(long botId, long userId, long streamId, String slotToken, String userText,
                               String fullText, String outcome) {
     String text = fullText;
+    boolean recordMemory = "ok".equals(outcome);
     if (text == null || text.isEmpty()) {
       // 思考把 max_tokens 吃光：落一条说明，避免用户只看到思考区然后被标「已中断」
       LOG.warn("服务端代答正文为空（纯思考/被截断），落说明: streamId={}", streamId);
       text = EMPTY_ANSWER_NOTICE;
+      recordMemory = false;
     }
     final String persistText = text;
+    final boolean shouldRecordMemory = recordMemory;
     long now = System.currentTimeMillis();
     return seqClient.fetchNextSequence(userId)
       .compose(seq -> messageRepo.saveIdempotent(MessageRecord.builder()
@@ -256,7 +272,9 @@ public class AiReplyService {
         .clientMsgId(streamId)
         .build()))
       .compose(inserted -> streamStateStore.clear(streamId).otherwise(v -> null)
-        .compose(v -> aiStateStore.appendHistory(userId, userText, persistText, config.historyTurns()))
+        .compose(v -> shouldRecordMemory
+          ? aiStateStore.appendHistory(userId, userText, persistText, config.historyTurns())
+          : Future.succeededFuture())
         .otherwise(v -> null))
       .onComplete(ar -> {
         // 落库失败也必须释放单流锁，否则该用户要等 TTL 才能再次提问

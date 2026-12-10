@@ -55,7 +55,11 @@ public class GatewayMain extends VerticleBase {
     }
     metricsServer = vertx.createHttpServer();
     metricsServer.requestHandler(req -> {
-      if ("/metrics".equals(req.path())) {
+      if ("/health".equals(req.path())) {
+        req.response()
+          .putHeader("content-type", "application/json; charset=utf-8")
+          .end("{\"status\":\"ok\"}");
+      } else if ("/metrics".equals(req.path())) {
         req.response()
           .putHeader("content-type", "text/plain; version=0.0.4; charset=utf-8")
           .end(PomeloMetrics.scrape());

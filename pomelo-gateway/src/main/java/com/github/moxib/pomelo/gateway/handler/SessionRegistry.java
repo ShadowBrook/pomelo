@@ -26,6 +26,8 @@ public class SessionRegistry {
 
   /** 路由键 (userId:platform) → Session */
   private final ConcurrentMap<String, Session> sessions = new ConcurrentHashMap<>();
+  /** userId → (platform → Session)，按用户推送扇出时 O(1) 定位全部在线端 */
+  private final ConcurrentMap<String, ConcurrentMap<String, Session>> userSessions = new ConcurrentHashMap<>();
   /** connection → Session，用于断连快速清理与认证身份判定 */
   private final ConcurrentMap<Connection, Session> connectionToSession = new ConcurrentHashMap<>();
   /** connection → 认证截止定时器 id（仅未认证连接存在） */
@@ -45,6 +47,11 @@ public class SessionRegistry {
     String routeKey = SessionRouteTable.routeKey(userId, normalized);
     Session fresh = new Session(id, userId, normalized, connection, userName, nickname, token);
     Session old = sessions.put(routeKey, fresh);
+    userSessions.compute(userId, (uid, byPlatform) -> {
+      ConcurrentMap<String, Session> map = byPlatform != null ? byPlatform : new ConcurrentHashMap<>();
+      map.put(normalized, fresh);
+      return map;
+    });
     if (old != null) {
       cancelHeartbeatTimer(old);
       // 两参 remove：旧连接若已被顶号易主则不动新映射
@@ -75,6 +82,10 @@ public class SessionRegistry {
     String routeKey = SessionRouteTable.routeKey(session.userId, session.platform);
     // 仅当槽位仍由本会话持有时才移除
     if (sessions.remove(routeKey, session)) {
+      userSessions.computeIfPresent(session.userId, (uid, byPlatform) -> {
+        byPlatform.remove(session.platform, session);
+        return byPlatform.isEmpty() ? null : byPlatform;
+      });
       cancelHeartbeatTimer(session);
       LOG.info("用户 {} (id={}) 端型 {} 断连下线, 当前在线: {}",
         session.userId, session.id, session.platform, sessions.size());
@@ -87,15 +98,16 @@ public class SessionRegistry {
     return sessions.get(SessionRouteTable.routeKey(userId, platform));
   }
 
-  /** 用户全部端型会话（推送扇出投递用） */
+  /** 用户全部端型会话（推送扇出投递用，经二级索引 O(1) 获取） */
   public List<Session> getSessionsByUserId(String userId) {
-    List<Session> result = new ArrayList<>();
-    for (Session s : sessions.values()) {
-      if (s.userId.equals(userId)) {
-        result.add(s);
-      }
+    if (userId == null) {
+      return List.of();
     }
-    return result;
+    ConcurrentMap<String, Session> byPlatform = userSessions.get(userId);
+    if (byPlatform == null || byPlatform.isEmpty()) {
+      return List.of();
+    }
+    return List.copyOf(byPlatform.values());
   }
 
   /** 按 connection 获取已认证会话，未认证连接返回 null */

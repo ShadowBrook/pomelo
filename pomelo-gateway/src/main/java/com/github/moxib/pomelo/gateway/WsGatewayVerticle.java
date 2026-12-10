@@ -131,7 +131,8 @@ public class WsGatewayVerticle extends VerticleBase {
       });
 
       ws.exceptionHandler(throwable -> {
-        if (throwable instanceof SocketException || throwable.getMessage().contains("Connection reset")) {
+        String errMsg = throwable.getMessage();
+        if (throwable instanceof SocketException || (errMsg != null && errMsg.contains("Connection reset"))) {
           LOG.debug("客户端连接重置：{}", ws.remoteAddress());
         } else {
           LOG.error("连接异常：{}", ws.remoteAddress(), throwable);

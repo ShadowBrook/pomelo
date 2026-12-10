@@ -98,6 +98,35 @@ class StoreManagerTest {
   }
 
   @Test
+  @DisplayName("路由表应拒绝低版本覆盖且落盘无临时文件残留")
+  void testRouteTableRejectsStaleVersionAndPersistsAtomically() throws IOException {
+    var v5 = storeManager.getCacheRouter();
+    v5.setVersion(5);
+    storeManager.saveCacheRouter(v5);
+
+    var stale = storeManager.getCacheRouter();
+    stale.setVersion(4);
+    assertThrows(IllegalArgumentException.class, () -> storeManager.saveCacheRouter(stale),
+      "低于已持久化版本的路由表应被拒绝");
+    assertEquals(5, storeManager.getCacheRouter().getVersion(), "内存版本不应被回退");
+
+    // 同版本幂等重放应允许（NRW 多副本重试场景）
+    var same = storeManager.getCacheRouter();
+    same.setVersion(5);
+    assertDoesNotThrow(() -> storeManager.saveCacheRouter(same));
+
+    Path tmpFile = tempDir.resolve("router_0_" + SeqSvrConstants.DEBUG_MAX_ID_SIZE + ".dat.tmp");
+    assertFalse(Files.exists(tmpFile), "原子替换后不应残留 .tmp 文件");
+
+    // 重启 StoreManager 应从磁盘恢复版本 5，且自动清理崩溃残留 .tmp
+    storeManager.close();
+    Files.writeString(tmpFile, "{broken-json");
+    storeManager = new StoreManager(new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE), tempDir.toString());
+    assertEquals(5, storeManager.getCacheRouter().getVersion());
+    assertFalse(Files.exists(tmpFile), "启动时应清理残留 .tmp 文件");
+  }
+
+  @Test
   @DisplayName("Section 文件应被创建")
   void testSectionFileCreated() {
     Path dbFile = tempDir.resolve("set_0_" + SeqSvrConstants.DEBUG_MAX_ID_SIZE + ".db");

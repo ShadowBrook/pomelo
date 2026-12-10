@@ -54,18 +54,17 @@
 
 ## 四、设计文档已定稿未实施
 
-- [ ] `2026-08-20-scale-readiness-plan.md`：整体尚未实施
-- [ ] `2026-09-17-seqsvr-optimization-plan.md`：仅第一档可观测性已实施，其余待排期
+- [ ] `2026-08-20-scale-readiness-plan.md`：Phase 0（Snowflake 单例 + Redis 租约 workerId）、Phase 1.1（Mediate 增量 rebalance）、Phase 1.2（Store 3 副本 NRW）与去广播兜底已实施；剩余 PG 连接池预算/PgBouncer 与 Redis Sentinel HA 待按规模排期（详见 `2026-12-10-key-areas-analysis.md`）
+- [ ] `2026-09-17-seqsvr-optimization-plan.md`：第一档可观测性、`curSeqs` 安全 LRU 驱逐、compose healthcheck 与第二档客户端 Mediate 拉取单飞已实施；其余高阶架构项待负载信号排期
 - [ ] `2026-09-03-llm-stream-message-design.md`：阶段一服务端通路（feat/llm-stream，2026-10-13）、
       阶段二 pomelo-web 前端（pomelo-web `feat/llm-stream` 0a5feda，2026-10-29）与阶段三 bot 进程
       （pomelo-ai：网关接入 + echo mock 流式 635f0c3；OpenAI 兼容 / Anthropic 双协议
-      接入，供应商无关，含多轮记忆 + 服务端代答）均已实施：已纳入 docker-compose，
+      接入，供应商无关，含多轮记忆 + 服务端代答 + 流归属原子认领）均已实施：已纳入 docker-compose，
       `scripts/ai-bootstrap.sh` 一键起 bot；bot 离线时 logic-server 自动接管（日配额 +
       单流锁，思考瞬态不落库），本地栈三种路径均已验证，详见文档「实施记录」；
       待办：群聊（C2G）延伸、代答的浏览器实机验证
-- [ ] `2026-09-08-reply-and-forward-message-design.md`：更新文档状态（核心链路已实施；
-      设计中「reply_json 列 + 服务端反查覆盖」未落库，当前引用快照由客户端构建、服务端原样存储）
-- [ ] `AGENTS.md` 设计文档列表更新（引用/转发已实施；补头像/签名功能说明）
+- [x] `2026-09-08-reply-and-forward-message-design.md`：核心链路已实施（快照由客户端构建、服务端读侧递归签名）
+- [x] `AGENTS.md` 设计文档列表更新（引用/转发已标记已实施）
 
 ## 五、本期实施（2026-09-20）
 

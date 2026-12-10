@@ -26,6 +26,19 @@ public class RedisStreamStateStore implements StreamStateStore {
     return total
     """;
 
+  // 原子认领流归属：0=不存在，1=认领成功（含重入），-1=已被另一方认领
+  private static final String CLAIM_OWNER_LUA = """
+    if redis.call('HEXISTS', KEYS[1], 'bot') == 0 then
+      return 0
+    end
+    local cur = redis.call('HGET', KEYS[1], 'owner')
+    if not cur or cur == '' or cur == ARGV[1] then
+      redis.call('HSET', KEYS[1], 'owner', ARGV[1])
+      return 1
+    end
+    return -1
+    """;
+
   private final RedisFactory redis;
 
   public RedisStreamStateStore(RedisFactory redis) {
@@ -38,6 +51,7 @@ public class RedisStreamStateStore implements StreamStateStore {
         .arg("bot").arg(Long.toString(botId))
         .arg("recipient").arg(Long.toString(recipientId))
         .arg("bytes").arg("0")
+        .arg("owner").arg("")
         .arg("PX").arg(ttlMs))
       .mapEmpty();
   }
@@ -56,6 +70,22 @@ public class RedisStreamStateStore implements StreamStateStore {
           return null;
         }
         return new StreamExpectation(streamId, bot.toLong(), recipient.toLong());
+      });
+  }
+
+  @Override
+  public Future<ClaimResult> tryClaim(long streamId, String owner) {
+    return send(Request.cmd(Command.EVAL).arg(CLAIM_OWNER_LUA).arg("1")
+        .arg(key(streamId)).arg(owner))
+      .map(resp -> {
+        long code = resp == null ? 0L : resp.toLong();
+        if (code == 1L) {
+          return ClaimResult.CLAIMED;
+        }
+        if (code == -1L) {
+          return ClaimResult.CONFLICT;
+        }
+        return ClaimResult.NOT_FOUND;
       });
   }
 
