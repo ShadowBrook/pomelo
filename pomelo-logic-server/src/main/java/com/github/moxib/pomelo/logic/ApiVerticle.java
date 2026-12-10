@@ -28,6 +28,7 @@ import io.vertx.ext.web.handler.BodyHandler;
 import io.vertx.redis.client.Command;
 import io.vertx.redis.client.RedisConnection;
 import io.vertx.redis.client.Request;
+import io.vertx.redis.client.Response;
 import io.vertx.sqlclient.Pool;
 import io.vertx.sqlclient.Row;
 import io.vertx.sqlclient.Tuple;
@@ -38,6 +39,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -105,7 +107,44 @@ public class ApiVerticle extends VerticleBase {
   /** 邮箱格式（不追求 RFC 完备，挡住明显非法输入即可） */
   private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
   /** 找回密码：验证码尝试次数上限 */
-  private static final int RESET_MAX_ATTEMPTS = 5;
+  static final int RESET_MAX_ATTEMPTS = 5;
+  /** HTTP JSON 请求体硬上限（1MB，媒体上传走对象存储 presigned PUT，不经此入口） */
+  private static final long MAX_HTTP_BODY_BYTES = 1024L * 1024L;
+  /** 登录失败统一对外文案（不区分用户名不存在与密码错误，防止枚举） */
+  static final String INVALID_CREDENTIALS_MSG = "用户名或密码错误";
+
+  /**
+   * 找回密码验证码原子核销脚本：
+   * KEYS[1] = codeKey, KEYS[2] = tryKey, KEYS[3] = cooldownKey
+   * ARGV[1] = submittedCode, ARGV[2] = maxAttempts, ARGV[3] = tryTtlSeconds
+   * 返回值：1=匹配并已原子删除；0=验证码不存在/已过期；-1=验证码错误；-2=错误次数达上限并已作废
+   */
+  static final String CONSUME_RESET_CODE_LUA = """
+    local stored = redis.call('GET', KEYS[1])
+    if not stored then
+      return 0
+    end
+    if stored == ARGV[1] then
+      redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+      return 1
+    end
+    local attempts = redis.call('INCR', KEYS[2])
+    if attempts == 1 then
+      redis.call('EXPIRE', KEYS[2], tonumber(ARGV[3]))
+    end
+    if attempts >= tonumber(ARGV[2]) then
+      redis.call('DEL', KEYS[1], KEYS[2])
+      return -2
+    end
+    return -1
+    """;
+
+  enum ResetCodeOutcome {
+    MATCHED_AND_CONSUMED,
+    EXPIRED_OR_MISSING,
+    WRONG_CODE,
+    TOO_MANY_ATTEMPTS
+  }
 
   public ApiVerticle(SnowflakeIdGenerator snowflake) {
     this.snowflake = snowflake;
@@ -126,7 +165,7 @@ public class ApiVerticle extends VerticleBase {
     return RedisFactory.get(vertx).connect()
       .compose(v -> {
         Router router = Router.router(vertx);
-        router.route().handler(BodyHandler.create());
+        router.route().handler(BodyHandler.create().setBodyLimit(MAX_HTTP_BODY_BYTES));
         router.get("/api/health").handler(this::health);
         // Prometheus 指标（seqsvr 客户端 + Vert.x 内建）；compose 端口绑 127.0.0.1，不外泄
         router.get("/metrics").handler(this::metrics);
@@ -228,11 +267,14 @@ public class ApiVerticle extends VerticleBase {
 
     pgPool.preparedQuery(FIND_BY_USERNAME_SQL).execute(Tuple.of(userName))
       .onSuccess(rows -> {
-        if (rows.size() == 0) { fail(ctx, 401, "用户名不存在"); return; }
+        if (rows.size() == 0) {
+          fail(ctx, 401, INVALID_CREDENTIALS_MSG);
+          return;
+        }
         Row r = rows.iterator().next();
         String hash = r.getString("password");
         if (!strategy.verify(hash, password)) {
-          fail(ctx, 401, "密码错误");
+          fail(ctx, 401, INVALID_CREDENTIALS_MSG);
           return;
         }
         long id = r.getLong("id");
@@ -429,7 +471,9 @@ public class ApiVerticle extends VerticleBase {
                 .put("email", maskEmail(email))
                 .put("ttlSeconds", mailService.codeTtlSeconds())))
               .onFailure(e -> {
-                LOG.warn("找回密码验证码发送失败: userId={} err={}", id, e.getMessage());
+                LOG.warn("找回密码验证码发送失败，释放冷却键: userId={} err={}", id, e.getMessage());
+                redis().send(Request.cmd(Command.DEL).arg(cooldownKey).arg(resetKey("code", id)))
+                  .onFailure(delErr -> LOG.warn("释放找回密码冷却键失败: userId={}", id, delErr));
                 fail(ctx, 502, "验证码发送失败，请稍后重试");
               });
           })
@@ -465,40 +509,57 @@ public class ApiVerticle extends VerticleBase {
           return;
         }
         long id = rows.iterator().next().getLong("id");
-        redis().send(Request.cmd(Command.GET).arg(resetKey("code", id)))
-          .onSuccess(resp -> {
-            String stored = resp == null ? null : resp.toString();
-            if (stored == null || stored.equals("null")) {
-              fail(ctx, 400, "验证码已过期，请重新获取");
-              return;
-            }
-            if (!stored.equals(code)) {
-              redis().send(Request.cmd(Command.INCR).arg(resetKey("try", id)))
-                .onSuccess(c -> {
-                  long attempts = c == null ? 1 : Long.parseLong(c.toString());
-                  if (attempts >= RESET_MAX_ATTEMPTS) {
-                    redis().send(Request.cmd(Command.DEL).arg(resetKey("code", id)));
-                    fail(ctx, 429, "错误次数过多，验证码已作废，请重新获取");
-                  } else {
-                    fail(ctx, 401, "验证码错误");
-                  }
+        consumeResetCode(redis()::send, id, code, RESET_MAX_ATTEMPTS, mailService.codeTtlSeconds())
+          .onSuccess(outcome -> {
+            switch (outcome) {
+              case EXPIRED_OR_MISSING -> fail(ctx, 400, "验证码已过期，请重新获取");
+              case WRONG_CODE -> fail(ctx, 401, "验证码错误");
+              case TOO_MANY_ATTEMPTS -> fail(ctx, 429, "错误次数过多，验证码已作废，请重新获取");
+              case MATCHED_AND_CONSUMED -> pgPool.preparedQuery(UPDATE_PASSWORD_SQL)
+                .execute(Tuple.of(hashPassword(newPassword), System.currentTimeMillis(), id))
+                .onSuccess(r -> {
+                  LOG.info("找回密码成功: userId={}", id);
+                  ok(ctx, 200, new JsonObject().put("message", "密码已重置，请用新密码登录"));
                 })
-                .onFailure(e -> fail(ctx, 401, "验证码错误"));
-              return;
+                .onFailure(e -> fail(ctx, 500, "重置失败"));
             }
-            pgPool.preparedQuery(UPDATE_PASSWORD_SQL)
-              .execute(Tuple.of(hashPassword(newPassword), System.currentTimeMillis(), id))
-              .onSuccess(r -> {
-                redis().send(Request.cmd(Command.DEL).arg(resetKey("code", id)).arg(resetKey("try", id))
-                    .arg(resetKey("cd", id))).onFailure(e -> { /* 清理失败仅影响冷却时间 */ });
-                LOG.info("找回密码成功: userId={}", id);
-                ok(ctx, 200, new JsonObject().put("message", "密码已重置，请用新密码登录"));
-              })
-              .onFailure(e -> fail(ctx, 500, "重置失败"));
           })
           .onFailure(e -> fail(ctx, 500, "服务暂不可用，请稍后重试"));
       })
       .onFailure(e -> fail(ctx, 500, "服务暂不可用，请稍后重试"));
+  }
+
+  /**
+   * 原子校验并一次性核销找回密码验证码，防止并发提交同一验证码多次改密。
+   */
+  static Future<ResetCodeOutcome> consumeResetCode(
+      Function<Request, Future<Response>> redisSender,
+      long userId,
+      String submittedCode,
+      int maxAttempts,
+      int tryTtlSeconds) {
+    Request eval = Request.cmd(Command.EVAL)
+      .arg(CONSUME_RESET_CODE_LUA)
+      .arg("3")
+      .arg(resetKey("code", userId))
+      .arg(resetKey("try", userId))
+      .arg(resetKey("cd", userId))
+      .arg(submittedCode)
+      .arg(Integer.toString(maxAttempts))
+      .arg(Integer.toString(Math.max(1, tryTtlSeconds)));
+    return redisSender.apply(eval).map(resp -> {
+      long result = resp == null ? 0L : resp.toLong();
+      if (result == 1L) {
+        return ResetCodeOutcome.MATCHED_AND_CONSUMED;
+      }
+      if (result == -2L) {
+        return ResetCodeOutcome.TOO_MANY_ATTEMPTS;
+      }
+      if (result == -1L) {
+        return ResetCodeOutcome.WRONG_CODE;
+      }
+      return ResetCodeOutcome.EXPIRED_OR_MISSING;
+    });
   }
 
   private static String resetKey(String kind, long userId) {

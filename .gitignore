@@ -4,6 +4,8 @@
 ### Eclipse ###
 
 .metadata
+.project
+.classpath
 bin/
 tmp/
 *.tmp
@@ -185,6 +187,8 @@ nbdist/
 !.vscode/extensions.json
 .claude
 .qoder
+.openidea/
+.zcodeignore
 conf/tls/
 # 本地生成的 JWT 签名密钥（deploy.sh 产出）
 conf/jwt.env

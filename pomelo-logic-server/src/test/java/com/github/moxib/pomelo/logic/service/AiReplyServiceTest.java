@@ -7,6 +7,7 @@ import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.infrastructure.AiStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.InMemoryStreamStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.MessageRepository;
+import com.github.moxib.pomelo.logic.infrastructure.StreamStateStore;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
 import com.github.moxib.pomelo.logic.model.UserIdInfo;
 import com.github.moxib.pomelo.model.PushEnvelope;
@@ -90,6 +91,7 @@ class AiReplyServiceTest {
     final AtomicReference<String> owner = new AtomicReference<>();
     final List<LlmMessage> history = new ArrayList<>();
     final List<String> appended = new CopyOnWriteArrayList<>();
+    final AtomicInteger quotaAttempts = new AtomicInteger();
     private final AtomicInteger tokens = new AtomicInteger();
 
     @Override
@@ -105,6 +107,7 @@ class AiReplyServiceTest {
 
     @Override
     public Future<Boolean> tryAcquireDailyQuota(long userId, int dailyLimit) {
+      quotaAttempts.incrementAndGet();
       return Future.succeededFuture(quotaAvailable);
     }
 
@@ -381,5 +384,45 @@ class AiReplyServiceTest {
     assertTrue(aiStore.slotReleased, "锁必须释放，否则该用户后续无法再对话");
     // 冲突说明另一方已落库同一条消息；上下文仍按本次问答入档，避免用户上下文断档
     assertEquals(List.of("你好→答案"), aiStore.appended);
+  }
+
+  @Test
+  @DisplayName("抢单流锁失败时不白扣用户当日配额；配额用尽时立即释放已抢到的单流锁")
+  void slotFailureDoesNotConsumeQuotaAndQuotaExhaustionReleasesSlot() throws Exception {
+    aiStore.slotAvailable = false;
+    service(new ScriptedLlm().answer("不该出现")).answer(BOT_ID, USER_ID, STREAM_ID, "忙线请求");
+    await(() -> !pushed.isEmpty());
+    assertEquals(0, aiStore.quotaAttempts.get(), "上一条仍在生成时不得白扣用户日配额");
+
+    pushed.clear();
+    aiStore.slotAvailable = true;
+    aiStore.quotaAvailable = false;
+    service(new ScriptedLlm().answer("不该出现")).answer(BOT_ID, USER_ID, STREAM_ID + 1, "超额请求");
+    await(() -> !pushed.isEmpty());
+    assertTrue(aiStore.slotReleased, "配额用尽分支必须释放已占用的单流锁");
+    assertNull(aiStore.owner.get());
+  }
+
+  @Test
+  @DisplayName("流已被在线 bot 抢先认领时服务端跳过代答；模型报错兜底文案不写入对话记忆")
+  void skipsWhenClaimedByBotAndDoesNotRecordFallbackInHistory() throws Exception {
+    streamStore.register(STREAM_ID, BOT_ID, USER_ID, 60_000L);
+    streamStore.tryClaim(STREAM_ID, StreamStateStore.OWNER_BOT);
+
+    AtomicInteger llmCalls = new AtomicInteger();
+    LlmClient spyLlm = (history, userText, listener) -> {
+      llmCalls.incrementAndGet();
+      listener.onDelta(CONTENT_KIND_ANSWER, "不该调用");
+      listener.onFinished();
+    };
+    service(spyLlm).answer(BOT_ID, USER_ID, STREAM_ID, "你好");
+    Thread.sleep(60);
+    assertEquals(0, llmCalls.get(), "bot 已认领同一条流时服务端不得再启动生成");
+    assertEquals(0, aiStore.quotaAttempts.get(), "未接管时不得扣配额");
+
+    // 模型异常回退文案落库后不得污染后续多轮上下文
+    service(new FailingLlm()).answer(BOT_ID, USER_ID, STREAM_ID + 9, "再试");
+    await(() -> !repo.saved.isEmpty());
+    assertTrue(aiStore.appended.isEmpty(), "出错兜底文案不得写入对话历史");
   }
 }

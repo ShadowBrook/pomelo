@@ -1,5 +1,6 @@
 package com.github.moxib.pomelo.seqsvr.alloc;
 
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.seqsvr.proto.AllocState;
 import com.github.moxib.pomelo.seqsvr.proto.RangeId;
 import com.github.moxib.pomelo.seqsvr.proto.Router;
@@ -16,6 +17,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -94,12 +97,16 @@ public class AllocManager {
   // 本节点在路由表中的条目
   private volatile RouterNode cacheMyNode;
 
+  /** 内存 curSeqs 默认容量上限（超出时按 LRU 淘汰已被持久化 baseSectionMaxSeqs 覆盖的冷条目，防慢性 OOM） */
+  public static final int DEFAULT_MAX_CACHED_IDS = 200_000;
+
   // section 级别共享的 max_seq，索引 = sectionIdx（set 维度）
   private long[] sectionMaxSeqs;
-  // 启动时加载的 section max_seq 快照 —— 新 id 的起步值（等价于原稠密数组的初始值）
+  // 已持久化确认的 section max_seq —— 新 id 或已淘汰冷 id 的惰性起步值
   private long[] baseSectionMaxSeqs;
-  // 每个已分配 id 的独立 cur_seq，稀疏存储，键 = id
-  private final Map<Integer, Long> curSeqs = new HashMap<>();
+  // 每个已分配 id 的独立 cur_seq，按访问序排列以支持安全 LRU 驱逐
+  private final Map<Integer, Long> curSeqs = new LinkedHashMap<>(1024, 0.75f, true);
+  private int maxCachedIds = ConfigHolder.getInt("seqsvr.alloc.maxCachedIds", DEFAULT_MAX_CACHED_IDS);
 
   // 待持久化的 (id → 已发 cur_seq)：saveMaxSeq 失败后按同步周期重试，
   // 防止单次 RPC 抖动导致 section max 落后于已发号，崩溃后同 id seq 回退重发
@@ -234,8 +241,8 @@ public class AllocManager {
       // Store 尚无路由表（未部署 Mediate / 开发模式）：保持现状
       return;
     }
-    if (newRouter.getVersion() == router.getVersion()) {
-      // 路由表无变化
+    if (newRouter.getVersion() <= router.getVersion()) {
+      // 路由表无变化或版本更旧：忽略，防止乱序覆盖
       return;
     }
     applyRouter(newRouter);
@@ -443,7 +450,7 @@ public class AllocManager {
 
     PomeloMetrics.counter("seqsvr.alloc.fetch.total", "node", nodeId).increment();
 
-    // 递增用户 cur_seq：已分配则取自身值，未分配则从该 section 启动时的 max_seq 惰性起步
+    // 递增用户 cur_seq：已分配则取自身值，未分配或已淘汰则从该 section 已持久化确认的 max_seq 惰性起步
     long curSeq = curSeqs.getOrDefault(id, baseSectionMaxSeqs[sectionIdx]) + 1;
     curSeqs.put(id, curSeq);
 
@@ -451,6 +458,7 @@ public class AllocManager {
     if (curSeq > sectionMaxSeqs[sectionIdx]) {
       bumpSection(id, sectionIdx, curSeq);
     }
+    evictSafeCurSeqsIfNeeded();
 
     // 构建响应
     Sequence seq = new Sequence(curSeq);
@@ -535,7 +543,27 @@ public class AllocManager {
         if (sectionIdx < baseSectionMaxSeqs.length && aligned > baseSectionMaxSeqs[sectionIdx]) {
           baseSectionMaxSeqs[sectionIdx] = aligned;
         }
+        evictSafeCurSeqsIfNeeded();
       });
+    }
+  }
+
+  /**
+   * 当缓存 id 数量超出上限时，按 LRU 淘汰已被已持久化 baseSectionMaxSeqs 覆盖的冷条目。
+   * 尚未落盘（curSeq > baseSectionMaxSeqs[sectionIdx]）的条目绝不淘汰，严格保证淘汰后同 id 再次发号只进不退。
+   */
+  private void evictSafeCurSeqsIfNeeded() {
+    if (maxCachedIds <= 0 || curSeqs.size() <= maxCachedIds || baseSectionMaxSeqs == null) {
+      return;
+    }
+    Iterator<Map.Entry<Integer, Long>> it = curSeqs.entrySet().iterator();
+    while (curSeqs.size() > maxCachedIds && it.hasNext()) {
+      Map.Entry<Integer, Long> eldest = it.next();
+      int sec = sectionIndex(eldest.getKey());
+      if (sec >= 0 && sec < baseSectionMaxSeqs.length && eldest.getValue() <= baseSectionMaxSeqs[sec]) {
+        it.remove();
+        PomeloMetrics.counter("seqsvr.alloc.cur_seqs.evicted.total", "node", nodeId).increment();
+      }
     }
   }
 
@@ -546,10 +574,15 @@ public class AllocManager {
   // ==================== 路由表管理 ====================
 
   /**
-   * 手动注入路由表（测试 / 运维）。等价于租约回调 OnLeaseUpdated。
+   * 手动/注册回调注入路由表。版本不高于当前已应用路由表时直接忽略，防止迟到的注册响应覆盖更新路由。
    */
   public void updateRouter(Router newRouter) {
-    if (newRouter.getNodeList().isEmpty()) {
+    if (newRouter == null || newRouter.getNodeList().isEmpty()) {
+      return;
+    }
+    if (newRouter.getVersion() <= router.getVersion()) {
+      LOG.debug("Ignoring non-newer router v{} (current v{}): nodeId={}",
+        newRouter.getVersion(), router.getVersion(), nodeId);
       return;
     }
     applyRouter(newRouter);
@@ -631,6 +664,14 @@ public class AllocManager {
 
   /** 未落盘的已发号积压数（供指标 gauge） */
   public int getPendingSavesCount() { return pendingSaves.size(); }
+
+  /** 当前内存缓存的活跃 id 数量 */
+  public int getCachedIdCount() { return curSeqs.size(); }
+
+  /** 设置内存 curSeqs 缓存容量上限（供测试验证驱逐不回退） */
+  void setMaxCachedIdsForTest(int maxCachedIds) {
+    this.maxCachedIds = maxCachedIds;
+  }
 
   /** 测试注入：把租约心跳回拨，模拟长时间无法读取 StoreSvr */
   void backdateLeaseForTest(long nowMs) {

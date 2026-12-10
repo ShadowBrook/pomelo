@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS im_user (
     nickname   VARCHAR(128) NOT NULL,
     avatar     VARCHAR(512),                      -- 头像URL（对象 key）
     signature  VARCHAR(128) NOT NULL DEFAULT '',  -- 个性签名
-    password   VARCHAR(256) NOT NULL,             -- bcrypt hash
+    password   VARCHAR(256) NOT NULL,             -- PBKDF2 hash
     status     SMALLINT     NOT NULL DEFAULT 0,   -- 0=离线, 1=在线
     created_at BIGINT       NOT NULL,             -- Unix毫秒
     updated_at BIGINT       NOT NULL
@@ -26,7 +26,7 @@ COMMENT ON COLUMN im_user.id           IS 'Snowflake 全局唯一 ID（对外标
 COMMENT ON COLUMN im_user.user_name    IS '用户名（登录凭证）';
 COMMENT ON COLUMN im_user.nickname     IS '昵称';
 COMMENT ON COLUMN im_user.avatar       IS '头像URL';
-COMMENT ON COLUMN im_user.password     IS '密码hash (bcrypt)';
+COMMENT ON COLUMN im_user.password     IS '密码hash (PBKDF2)';
 COMMENT ON COLUMN im_user.status       IS '0=离线, 1=在线';
 COMMENT ON COLUMN im_user.created_at   IS '创建时间 (Unix毫秒)';
 COMMENT ON COLUMN im_user.updated_at   IS '更新时间 (Unix毫秒)';
@@ -59,9 +59,9 @@ COMMENT ON COLUMN im_group.updated_at   IS '更新时间 (Unix毫秒)';
 
 
 -- 3. 单聊消息表
---    id  : 雪花ID，客户端生成，作为消息主键
---    seq : RedisIdGenerator 全局ID，服务端分配，全局单调递增
---    content : 文本消息存原文，图片/视频/文件存资源链接
+--    id  : 雪花ID，服务端生成，作为消息主键
+--    seq : seqsvr 收件人同步版本号，写扩散信箱维度单调递增
+--    content : 文本消息存原文，图片/视频/文件存资源对象 key JSON
 CREATE TABLE IF NOT EXISTS im_message_c2c (
     id              BIGINT       NOT NULL,           -- 雪花ID (客户端生成)
     sender_id       BIGINT       NOT NULL,           -- 发送者 ID (im_user.id)
@@ -127,7 +127,7 @@ COMMENT ON COLUMN im_message_group.sender_id   IS '发送者ID';
 COMMENT ON COLUMN im_message_group.group_id    IS 'im_group.id (雪花ID 内部主键)';
 COMMENT ON COLUMN im_message_group.msg_type    IS '1=text, 2=image, 3=voice, 4=video, 5=file, 6=emoji, 7=system';
 COMMENT ON COLUMN im_message_group.content     IS '文本内容或资源链接 (文本直接存, 图片/视频/文件存URL)';
-COMMENT ON COLUMN im_message_group.seq         IS '群同步版本号（设计保留，群消息暂未接入；群内排序建议按 created_at）';
+COMMENT ON COLUMN im_message_group.seq         IS 'seqsvr 群同步版本号（群维度单调递增，配合 last_read_seq 计算群已读）';
 COMMENT ON COLUMN im_message_group.created_at  IS '创建时间 (Unix毫秒)';
 
 CREATE TABLE IF NOT EXISTS im_message_group_p0 PARTITION OF im_message_group FOR VALUES WITH (modulus 4, remainder 0);

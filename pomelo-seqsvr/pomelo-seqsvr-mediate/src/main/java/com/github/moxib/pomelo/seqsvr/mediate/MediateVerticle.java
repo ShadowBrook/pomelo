@@ -72,7 +72,10 @@ public class MediateVerticle extends VerticleBase {
         adminServer = vertx.createHttpServer();
         adminServer.requestHandler(req -> {
           String path = req.path();
-          if ("/router".equals(path)) {
+          if ("/health".equals(path)) {
+            req.response().putHeader("content-type", "application/json")
+              .end(new JsonObject().put("status", "ok").put("nodes", manager.getNodeCount()).encode());
+          } else if ("/router".equals(path)) {
             req.response().putHeader("content-type", "application/json")
               .end(JsonObject.mapFrom(manager.getRouter()).encode());
           } else if ("/nodes".equals(path)) {

@@ -235,4 +235,65 @@ class AllocManagerTest {
     // 交由 @AfterEach 关闭
     storeManager = reopened;
   }
+
+  @Test
+  @DisplayName("curSeqs 空闲驱逐：超出上限时按 LRU 淘汰已落盘覆盖条目，重访同 id 序号只进不退")
+  void testCurSeqsLruEvictionNeverRegresses() {
+    allocManager.setMaxCachedIdsForTest(4);
+
+    // 同一 section 内的 10 个不同 id 依次发号；首个 id 触发 sectionMax/baseSectionMax 持久化提升至 10000
+    long id1First = allocManager.fetchNextSequence(1, 0).getSeq();
+    for (int id = 2; id <= 10; id++) {
+      allocManager.fetchNextSequence(id, 0);
+    }
+
+    assertEquals(4, allocManager.getCachedIdCount(), "缓存条目数应被收敛在上限内");
+
+    // 早已被淘汰的 id=1 再次发号：从已持久化 baseSectionMaxSeqs 起步，必须严格大于此前发过的序号
+    long id1AfterEviction = allocManager.fetchNextSequence(1, 0).getSeq();
+    assertTrue(id1AfterEviction > id1First,
+      String.format("淘汰后再次发号严禁回退: before=%d, after=%d", id1First, id1AfterEviction));
+  }
+
+  @Test
+  @DisplayName("curSeqs 空闲驱逐：saveMaxSeq 尚未落盘确认的条目不得被淘汰")
+  void testCurSeqsEvictionRetainsUnsavedEntries() throws Exception {
+    FlakyStoreAccessor flaky = new FlakyStoreAccessor(new LocalStoreAccessor(storeManager));
+    RouterNode myNode = new RouterNode(
+      "node-1", "127.0.0.1", 0,
+      Collections.singletonList(new RangeId(0, maxIdSize)));
+    AllocManager guarded = new AllocManager(flaky, new RangeId(0, maxIdSize), myNode, maxIdSize);
+    await(guarded.init());
+    guarded.setMaxCachedIdsForTest(2);
+
+    // 令 Store 保存失败：baseSectionMaxSeqs 保持 0，所有新发 curSeq (>0) 均尚未被持久化水位覆盖
+    flaky.setFailWrites(true);
+    long s1 = guarded.fetchNextSequence(1, 0).getSeq();
+    guarded.fetchNextSequence(2, 0);
+    guarded.fetchNextSequence(3, 0);
+    assertEquals(3, guarded.getCachedIdCount(), "未落盘覆盖的条目绝不能被淘汰（否则会导致 seq 回退）");
+    assertEquals(s1 + 1, guarded.fetchNextSequence(1, 0).getSeq(), "id=1 仍精确递增");
+
+    // Store 恢复后租约同步冲刷待保存队列，baseSectionMaxSeqs 抬升后自动收敛缓存大小
+    flaky.setFailWrites(false);
+    await(guarded.syncLease());
+    assertEquals(2, guarded.getCachedIdCount(), "持久化水位抬升后应自动淘汰超限冷条目");
+  }
+
+  @Test
+  @DisplayName("updateRouter 忽略不高于当前版本的迟到路由表")
+  void testUpdateRouterIgnoresStaleVersion() {
+    RouterNode full = allocManager.getCacheMyNode();
+    RouterNode partial = new RouterNode("node-1", "127.0.0.1", 0,
+      Collections.singletonList(new RangeId(0, SeqSvrConstants.SECTION_SIZE)));
+
+    allocManager.updateRouter(new Router(5, Collections.singletonList(full)));
+    assertEquals(5, allocManager.getRouter().getVersion());
+
+    // 模拟迟到的 v3 注册响应（仅含 1 个 section），不得覆盖已生效的 v5
+    allocManager.updateRouter(new Router(3, Collections.singletonList(partial)));
+    assertEquals(5, allocManager.getRouter().getVersion(), "旧版本路由表应被忽略");
+    assertEquals(allocManager.getActiveSections().size(),
+      new RangeId(0, maxIdSize).calcSetSectionSize(), "活跃号段不应被迟到旧路由卸载");
+  }
 }

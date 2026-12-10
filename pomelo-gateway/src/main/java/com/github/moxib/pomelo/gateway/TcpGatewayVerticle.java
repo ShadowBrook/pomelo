@@ -130,7 +130,8 @@ public class TcpGatewayVerticle extends VerticleBase {
       socket.handler(parser);
 
       socket.exceptionHandler(throwable -> {
-        if (throwable instanceof SocketException || throwable.getMessage().contains("Connection reset")) {
+        String errMsg = throwable.getMessage();
+        if (throwable instanceof SocketException || (errMsg != null && errMsg.contains("Connection reset"))) {
           LOG.debug("TCP 连接重置：{}", socket.remoteAddress());
         } else {
           LOG.error("TCP 连接异常：{}", socket.remoteAddress(), throwable);

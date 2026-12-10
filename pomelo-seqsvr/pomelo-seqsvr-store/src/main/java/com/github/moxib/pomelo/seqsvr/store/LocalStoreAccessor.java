@@ -43,7 +43,7 @@ public class LocalStoreAccessor implements StoreAccessor {
     try {
       storeManager.saveCacheRouter(router);
       return Future.succeededFuture();
-    } catch (IOException e) {
+    } catch (IOException | RuntimeException e) {
       return Future.failedFuture(e);
     }
   }

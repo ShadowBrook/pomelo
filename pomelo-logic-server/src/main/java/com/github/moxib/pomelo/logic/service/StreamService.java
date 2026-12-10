@@ -143,9 +143,22 @@ public class StreamService extends ServiceBase {
             return Future.succeededFuture(
               buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "目标用户与流登记不符"));
           }
-          return req.finish()
-            ? finishStream(message, req, botId, type)
-            : pushDelta(message, req, botId, type);
+          return stateStore.tryClaim(req.streamId(), StreamStateStore.OWNER_BOT)
+            .compose(claim -> {
+              if (claim == StreamStateStore.ClaimResult.NOT_FOUND) {
+                return Future.succeededFuture(
+                  buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+              }
+              if (claim == StreamStateStore.ClaimResult.CONFLICT) {
+                // 返回 NOT_FOUND 使 bot StreamSession 立即终止本条流而不再重试
+                LOG.info("流已由服务端代答接管，拒绝 bot 重复上行: streamId={} botId={}", req.streamId(), botId);
+                return Future.succeededFuture(
+                  buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流已由服务端代答接管"));
+              }
+              return req.finish()
+                ? finishStream(message, req, botId, type)
+                : pushDelta(message, req, botId, type);
+            });
         })
         .otherwise(e -> {
           LOG.error("流式分片处理失败: streamId={} botId={}", req.streamId(), botId, e);

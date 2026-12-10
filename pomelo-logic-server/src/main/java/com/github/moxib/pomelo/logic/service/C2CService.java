@@ -154,8 +154,7 @@ public class C2CService extends ServiceBase {
           return messageRepo.save(record)
             .compose(inserted -> {
               if (inserted) {
-                publishC2CNotify(record, ctx.getSenderUserName(), ctx.getSenderNickname(), streamId);
-                maybeAnswerServerSide(record, streamId);
+                routeNotifyAndMaybeAnswer(record, ctx.getSenderUserName(), ctx.getSenderNickname(), streamId);
                 return Future.succeededFuture(C2CRespResult.builder()
                   .code(0).message("success")
                   .messageId(snowflakeId)
@@ -188,28 +187,42 @@ public class C2CService extends ServiceBase {
   }
 
   /**
-   * bot 离线兜底：收件人是 AI 账号（streamId != 0 即已登记白名单）且没有在线路由时，
-   * 由服务端自己生成回复。在线时保持现状（bot 会收通知并上行分片），二者互斥。
-   * 只在用户发来文本类消息时触发；图片/文件等由 bot 侧规则处理（当前不回复）。
+   * 投递通知并与服务端代答协同：
+   * 未启用代答或非 AI 文本消息时直接双向推送通知；
+   * 启用代答时先做一次单一在线快照判定：
+   *   - 判定 bot 离线：发送者回显立即发出，随后直接由服务端认领并代答（消除"推送时离线丢弃、判定时刚上线导致无人回复"的漏答窗口）；
+   *   - 判定 bot 在线：此时已知 bot 有存活路由，立即向 bot 推送携带 stream_id 的通知；若推送后瞬间断线，还由 StreamStateStore.tryClaim 兜底防双答。
    */
-  private void maybeAnswerServerSide(MessageRecord record, long streamId) {
-    if (aiReplyService == null || streamId == 0) {
-      return;
-    }
+  private void routeNotifyAndMaybeAnswer(MessageRecord record, String senderUserName,
+                                         String senderNickname, long streamId) {
     int msgType = record.getMsgType();
-    if (msgType != MSG_TYPE_TEXT_VALUE && msgType != MSG_TYPE_MARKDOWN_VALUE) {
+    boolean eligibleForServerFallback = aiReplyService != null
+      && streamId != 0
+      && (msgType == MSG_TYPE_TEXT_VALUE || msgType == MSG_TYPE_MARKDOWN_VALUE);
+    if (!eligibleForServerFallback) {
+      publishC2CNotify(record, senderUserName, senderNickname, streamId);
       return;
     }
+
+    byte[] body = buildC2CNotifyBody(record, senderUserName, senderNickname, streamId);
+    // 发送者自己的多端回显无需等待 bot 在线判定，立即投递
+    pushRouter.push(new PushEnvelope(String.valueOf(record.getSenderId()), CMD_C2C_NOTIFY_VALUE, body));
+
     aiReplyService.shouldAnswer(record.getRecipientId())
       .onSuccess(answer -> {
-        if (!answer) {
+        if (answer) {
+          LOG.info("bot 离线，服务端代答接管: botId={} userId={} streamId={}",
+            record.getRecipientId(), record.getSenderId(), streamId);
+          aiReplyService.answer(record.getRecipientId(), record.getSenderId(), streamId, record.getContent());
           return;
         }
-        LOG.info("bot 离线，服务端代答: botId={} userId={} streamId={}",
-          record.getRecipientId(), record.getSenderId(), streamId);
-        aiReplyService.answer(record.getRecipientId(), record.getSenderId(), streamId, record.getContent());
+        // 确认 bot 在线后再投递 C2CNotify，确保刚重连上线的 bot 不会漏收通知
+        pushRouter.push(new PushEnvelope(String.valueOf(record.getRecipientId()), CMD_C2C_NOTIFY_VALUE, body));
       })
-      .onFailure(e -> LOG.warn("AI 代答判定失败，跳过: streamId={}", streamId, e));
+      .onFailure(e -> {
+        LOG.warn("AI 代答判定失败，回退常规推送: streamId={}", streamId, e);
+        pushRouter.push(new PushEnvelope(String.valueOf(record.getRecipientId()), CMD_C2C_NOTIFY_VALUE, body));
+      });
   }
 
   private void publishC2CNotify(MessageRecord record, String senderUserName, String senderNickname, long streamId) {

@@ -3,6 +3,7 @@ package com.github.moxib.pomelo.gateway.handler;
 import com.github.moxib.pomelo.codec.ProtobufCodec;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.config.JwtTokenParser;
 import com.github.moxib.pomelo.config.SessionRouteTable;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
@@ -14,11 +15,15 @@ import com.github.moxib.pomelo.proto.ctrl.CtrlProto;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.eventbus.DeliveryOptions;
+import io.vertx.core.eventbus.MessageConsumer;
 import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,27 +40,38 @@ public class MessageDispatcher {
   /** 顶号通知文案（客户端据此登出并回到登录页） */
   static final String KICK_REASON = "账号在其他同类型设备上登录，本会话已下线";
 
+  /** 默认业务转发超时（毫秒） */
+  static final long DEFAULT_DISPATCH_TIMEOUT_MS = 5000L;
+
   private final Vertx vertx;
   private final SessionRegistry sessionRegistry;
   private final SessionRouteTable routeTable;
   private final JwtTokenParser jwtParser;
   private final long heartbeatTimeoutMs;
+  private final long dispatchTimeoutMs;
+  private final List<MessageConsumer<?>> consumers = new ArrayList<>();
   // TCP/WS Verticle 共享同一 Dispatcher 时 stop() 会被调用两次，需幂等
   private final AtomicBoolean stopped = new AtomicBoolean(false);
 
   public MessageDispatcher(Vertx vertx, SessionRegistry sessionRegistry, long heartbeatTimeoutMs) {
+    this(vertx, sessionRegistry, heartbeatTimeoutMs,
+      ConfigHolder.getLong("gateway.dispatch.timeoutMs", DEFAULT_DISPATCH_TIMEOUT_MS));
+  }
+
+  MessageDispatcher(Vertx vertx, SessionRegistry sessionRegistry, long heartbeatTimeoutMs, long dispatchTimeoutMs) {
     this.vertx = vertx;
     this.sessionRegistry = sessionRegistry;
     this.routeTable = new SessionRouteTable(vertx);
     this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.dispatchTimeoutMs = dispatchTimeoutMs > 0 ? dispatchTimeoutMs : DEFAULT_DISPATCH_TIMEOUT_MS;
     // AUTH_REQ token 验签解析（与 logic TokenService 复用同一 JwtTokenParser）
     this.jwtParser = new JwtTokenParser(vertx);
     String nodeId = routeTable.getNodeId();
     if (routeTable.isRoutingAvailable()) {
       // 集群：logic 按路由精确投递到本节点专属地址（广播兜底已移除，不再订阅 gateway.push）
-      vertx.eventBus().consumer("gateway.push." + nodeId, msg -> deliverPush(msg.body()));
+      consumers.add(vertx.eventBus().consumer("gateway.push." + nodeId, msg -> deliverPush(msg.body())));
       // 集群：顶号时旧会话可能在其他节点，经此地址通知对方节点执行本地踢
-      vertx.eventBus().<JsonObject>consumer("gateway.kick." + nodeId, msg -> {
+      consumers.add(vertx.eventBus().<JsonObject>consumer("gateway.kick." + nodeId, msg -> {
         JsonObject kick = msg.body();
         SessionRegistry.Session old =
           sessionRegistry.getSession(kick.getString("userId"), kick.getString("platform"));
@@ -63,17 +79,17 @@ public class MessageDispatcher {
           LOG.info("跨节点踢下线: userId={} platform={}", old.getUserId(), old.getPlatform());
           kickLocal(old, kick.getString("reason", KICK_REASON));
         }
-      });
+      }));
       LOG.info("Push/kick consumer registered: gateway.push.{}, gateway.kick.{}", nodeId, nodeId);
     } else {
       // 单进程：logic 经本地 EventBus 点对点投递到本地址
-      vertx.eventBus().consumer("gateway.push", msg -> deliverPush(msg.body()));
+      consumers.add(vertx.eventBus().consumer("gateway.push", msg -> deliverPush(msg.body())));
       LOG.info("Push consumer registered: gateway.push (standalone)");
     }
   }
 
   /**
-   * 节点下线：清理本节点注册的 session 路由（按端型槽位）。
+   * 节点下线：注销 EventBus 消费者并清理本节点注册的 session 路由（按端型槽位）。
    * 用户连接随节点关闭断开，重连到其他节点后由新节点重新注册；
    * 节点存活标记由 cluster manager 的 nodeInfo 目录自行过期，无需在此清理。
    */
@@ -81,10 +97,14 @@ public class MessageDispatcher {
     if (!stopped.compareAndSet(false, true)) {
       return Future.succeededFuture();
     }
+    List<Future<?>> unregistrations = new ArrayList<>();
+    for (MessageConsumer<?> consumer : consumers) {
+      unregistrations.add(consumer.unregister());
+    }
     for (SessionRegistry.Session session : sessionRegistry.getOnlineSessions()) {
       routeTable.unregister(session.getUserId(), session.getPlatform());
     }
-    return Future.succeededFuture();
+    return Future.all(unregistrations).mapEmpty();
   }
 
   /** 构造 PONG 响应（心跳由 gateway 本地应答） */
@@ -183,17 +203,28 @@ public class MessageDispatcher {
       return;
     }
     Buffer wire = message.encodeToWire();
-    vertx.eventBus().<Buffer>request(address, wire)
+    DeliveryOptions options = new DeliveryOptions().setSendTimeout(dispatchTimeoutMs);
+    vertx.eventBus().<Buffer>request(address, wire, options)
       .onSuccess(replyMsg -> {
         Buffer respBuf = replyMsg.body();
         ImMessage response = new ImMessage();
         response.readFromWire(respBuf.getBuffer(4, respBuf.length()));
-        handleSessionUpdates(connection, message, response);
-        connection.write(respBuf);
+        handleSessionUpdates(connection, message, response)
+          .onSuccess(proceed -> {
+            if (proceed) {
+              connection.write(respBuf);
+            }
+          })
+          .onFailure(cause -> {
+            LOG.warn("会话状态更新失败，拒绝认证响应: cause={}", cause.getMessage());
+            sendErrorToClient(connection, message, ErrorCode.UNAUTHORIZED, "认证凭证无效");
+            connection.close();
+          });
       })
       .onFailure(cause -> {
+        PomeloMetrics.counter("im.gateway.dispatch.fail.total", "address", address).increment();
         LOG.warn("EventBus request failed: address={} cause={}", address, cause.getMessage());
-        sendErrorToClient(connection, message, ErrorCode.INTERNAL_ERROR, cause.getMessage());
+        sendErrorToClient(connection, message, ErrorCode.INTERNAL_ERROR, "服务请求失败或超时");
       });
   }
 
@@ -221,15 +252,16 @@ public class MessageDispatcher {
 
   /**
    * 处理 auth/logout 响应对应的 session 变更。
-   * 登录成功时从 AUTH_REQ 请求的 token 验签解析用户资料（JWT claims 含 userId/id/userName/nickname），
-   * 无需 logic 回传任何字段。
+   * 登录成功时先完成 AUTH_REQ token 验签与本地 SessionRegistry 注册，再允许向客户端写回 AUTH_RESP，
+   * 确保客户端收到认证成功响应后立即发出的首条业务请求不会因会话未就绪被拒；
+   * 若网关侧验签失败则直接拒绝并关闭连接，杜绝"已收成功响应却未注册会话"的半认证连接。
    */
-  private void handleSessionUpdates(Connection connection, ImMessage request, ImMessage response) {
+  private Future<Boolean> handleSessionUpdates(Connection connection, ImMessage request, ImMessage response) {
     if (response.getCmd() == CMD_AUTH_RESP_VALUE) {
       if (isAuthSuccess(response)) {
-        registerSessionFromToken(connection, request);
+        return registerSessionFromToken(connection, request);
       }
-      return;
+      return Future.succeededFuture(true);
     }
     if (response.getCmd() == CMD_LOGOUT_RESP_VALUE) {
       // 以连接的认证身份注销，不信任请求中携带的 userId
@@ -239,26 +271,34 @@ public class MessageDispatcher {
         LOG.info("Session 已注销: userId={} platform={}", session.getUserId(), session.getPlatform());
       }
     }
+    return Future.succeededFuture(true);
   }
 
   /** AUTH_REQ 的 token 验签 + 注册 session + 同端型顶号踢下线 */
-  private void registerSessionFromToken(Connection connection, ImMessage request) {
+  private Future<Boolean> registerSessionFromToken(Connection connection, ImMessage request) {
     AuthProto.AuthReq auth = decodeAuthReq(request);
     if (auth == null || auth.getToken() == null || auth.getToken().isEmpty()) {
-      return;
+      sendErrorToClient(connection, request, ErrorCode.UNAUTHORIZED, "缺少认证令牌");
+      connection.close();
+      return Future.succeededFuture(false);
     }
     String platform = SessionRouteTable.normalizePlatform(auth.getPlatform());
-    jwtParser.validate(auth.getToken())
-      .onSuccess(claims -> {
+    return jwtParser.validate(auth.getToken())
+      .map(claims -> {
         if (claims == null) {
-          LOG.warn("Token 无效，无法注册 session");
-          return;
+          LOG.warn("Token 无效，拒绝注册 session 并断开连接");
+          sendErrorToClient(connection, request, ErrorCode.UNAUTHORIZED, "认证令牌无效");
+          connection.close();
+          return false;
         }
         long id = claims.getLong("id", 0L);
         // 优先使用 numeric id claim（Snowflake），兼容旧 token 中 sub 为 NanoID 的情况
         String userId = id != 0 ? String.valueOf(id) : claims.getString("sub");
         if (userId == null || userId.isEmpty()) {
-          return;
+          LOG.warn("Token 缺少 userId/id 声明，拒绝注册 session");
+          sendErrorToClient(connection, request, ErrorCode.UNAUTHORIZED, "认证令牌缺少用户标识");
+          connection.close();
+          return false;
         }
         String userName = claims.getString("userName", "");
         String nickname = claims.getString("nickname", "");
@@ -281,8 +321,8 @@ public class MessageDispatcher {
         sessionRegistry.startHeartbeatTimer(
           sessionRegistry.getSession(userId, platform), heartbeatTimeoutMs);
         LOG.info("Session 已注册: userId={} id={} platform={}", userId, id, platform);
-      })
-      .onFailure(e -> LOG.warn("Token 解析失败，无法注册 session: {}", e.getMessage()));
+        return true;
+      });
   }
 
   /**

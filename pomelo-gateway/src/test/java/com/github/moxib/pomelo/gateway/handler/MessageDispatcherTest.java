@@ -2,8 +2,10 @@ package com.github.moxib.pomelo.gateway.handler;
 
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.config.JwtTokenParser;
 import com.github.moxib.pomelo.model.PushCodec;
 import com.github.moxib.pomelo.model.PushEnvelope;
+import com.github.moxib.pomelo.proto.auth.AuthProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.ctrl.CtrlProto;
 import io.vertx.core.Future;
@@ -276,5 +278,108 @@ public class MessageDispatcherTest {
       assertEquals(1, androidConn.written.size(), "android 会话不应收到 web 定向推送");
       ctx.completeNow();
     });
+  }
+
+  @Test
+  @DisplayName("AUTH_RESP 写回客户端前已完成本地会话注册，紧随的业务请求不会被误判未认证")
+  void authResponseWrittenOnlyAfterSessionRegistered(VertxTestContext ctx) {
+    SessionRegistry registry = new SessionRegistry(vertx);
+    MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, 90000);
+    JwtTokenParser jwt = new JwtTokenParser(vertx);
+    String token = jwt.generate("777", "carol", "Carol", "web");
+
+    vertx.eventBus().<Buffer>consumer("logic.auth", busMsg -> {
+      byte[] body = AuthProto.AuthResp.newBuilder().setCode(0).setMessage("ok").build().toByteArray();
+      busMsg.reply(ImMessage.builder()
+        .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+        .codecId((byte) 0).cmd(CMD_AUTH_RESP_VALUE).messageId("auth-1").body(body)
+        .build().encodeToWire());
+    });
+
+    CapturingConnection conn = new CapturingConnection() {
+      @Override
+      public Future<Void> write(Buffer buffer) {
+        written.add(buffer);
+        ImMessage frame = parseFrame(buffer);
+        if (frame.getCmd() == CMD_AUTH_RESP_VALUE) {
+          // 收到 AUTH_RESP 的同一瞬间，SessionRegistry 必须已经就绪
+          ctx.verify(() -> {
+            SessionRegistry.Session s = registry.getSessionByConnection(this);
+            assertNotNull(s, "写回 AUTH_RESP 时会话必须已注册完成");
+            assertEquals("777", s.getUserId());
+            ctx.completeNow();
+          });
+        }
+        return Future.succeededFuture();
+      }
+    };
+
+    byte[] authReqBody = AuthProto.AuthReq.newBuilder().setToken(token).setPlatform("web").build().toByteArray();
+    ImMessage authReq = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0).cmd(CMD_AUTH_REQ_VALUE).messageId("auth-1").body(authReqBody)
+      .build();
+    dispatcher.dispatch(conn, authReq);
+  }
+
+  @Test
+  @DisplayName("网关侧验签失败时拒绝写回成功 AUTH_RESP 并关闭连接，避免半认证僵尸连接")
+  void invalidTokenOnAuthSuccessClosesConnection(VertxTestContext ctx) {
+    SessionRegistry registry = new SessionRegistry(vertx);
+    MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, 90000);
+    CapturingConnection conn = new CapturingConnection();
+
+    vertx.eventBus().<Buffer>consumer("logic.auth", busMsg -> {
+      byte[] body = AuthProto.AuthResp.newBuilder().setCode(0).setMessage("ok").build().toByteArray();
+      busMsg.reply(ImMessage.builder()
+        .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+        .codecId((byte) 0).cmd(CMD_AUTH_RESP_VALUE).messageId("auth-bad").body(body)
+        .build().encodeToWire());
+    });
+
+    byte[] authReqBody = AuthProto.AuthReq.newBuilder().setToken("not-a-valid-jwt").setPlatform("web").build().toByteArray();
+    ImMessage authReq = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0).cmd(CMD_AUTH_REQ_VALUE).messageId("auth-bad").body(authReqBody)
+      .build();
+    dispatcher.dispatch(conn, authReq);
+
+    vertx.setTimer(150, id -> ctx.verify(() -> {
+      assertTrue(conn.closed, "验签失败连接应被主动关闭");
+      assertNull(registry.getSessionByConnection(conn));
+      assertEquals(1, conn.written.size());
+      ImMessage errResp = parseFrame(conn.written.get(0));
+      assertEquals(CMD_ERROR_VALUE, errResp.getCmd());
+      ctx.completeNow();
+    }));
+  }
+
+  @Test
+  @DisplayName("下游业务服务挂起超过转发超时时快速向客户端返回 INTERNAL_ERROR")
+  void dispatchTimeoutReturnsInternalError(VertxTestContext ctx) {
+    SessionRegistry registry = new SessionRegistry(vertx);
+    MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, 90000, 80);
+    CapturingConnection conn = new CapturingConnection();
+    registry.register("111", "web", 111L, conn, "alice", "Alice", null);
+
+    // 注册 consumer 但故意不 reply，模拟下游服务挂起
+    vertx.eventBus().<Buffer>consumer("logic.c2c", busMsg -> {
+      // no reply
+    });
+
+    ImMessage request = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER).version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0).cmd(CMD_C2C_REQ_VALUE).messageId("timeout-1")
+      .build();
+    dispatcher.dispatch(conn, request);
+
+    vertx.setTimer(250, id -> ctx.verify(() -> {
+      assertEquals(1, conn.written.size(), "超时后应收到错误响应");
+      ImMessage resp = parseFrame(conn.written.get(0));
+      assertEquals(CMD_ERROR_VALUE, resp.getCmd());
+      CommonProto.ErrorBody err = CommonProto.ErrorBody.parseFrom(resp.getBody());
+      assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), err.getCode());
+      ctx.completeNow();
+    }));
   }
 }

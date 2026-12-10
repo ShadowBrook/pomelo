@@ -15,7 +15,7 @@ import java.net.http.HttpResponse;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@Testcontainers
+@Testcontainers(disabledWithoutDocker = true)
 class MinioObjectPresignerTest {
 
   private static final String ACCESS_KEY = "minioadmin";

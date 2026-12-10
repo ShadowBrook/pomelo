@@ -1,5 +1,6 @@
 package com.github.moxib.pomelo.seqsvr.client;
 
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.seqsvr.proto.RangeId;
 import com.github.moxib.pomelo.seqsvr.proto.Router;
@@ -9,6 +10,7 @@ import com.github.moxib.pomelo.seqsvr.rpc.SeqSvrAddresses;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
@@ -45,21 +47,31 @@ public class SeqClientService {
   /** 单次发号的最大尝试次数（含拉取 Mediate 后的重试），防御性上限 */
   private static final int HARD_MAX_ATTEMPTS = 4;
 
+  /** 单次 EventBus RPC 默认超时（毫秒），防止下游假死时叠加重试挂起 150s */
+  static final long DEFAULT_RPC_TIMEOUT_MS = 2000L;
+
   private final Vertx vertx;
   // id 哈希空间，须与服务端 maxIdSize 对齐（测试可缩小；生产默认 PRODUCTION_MAX_ID_SIZE）
   private final int maxIdSize;
+  private final long rpcTimeoutMs;
   private volatile int routeVersion;
   private volatile Router cacheRouter;
   private final AtomicInteger consecutiveOutdated = new AtomicInteger();
   private volatile String lastOutdatedMessage = "";
+  private Future<Router> inFlightMediatePull;
 
   public SeqClientService(Vertx vertx) {
     this(vertx, SeqSvrConstants.PRODUCTION_MAX_ID_SIZE);
   }
 
   public SeqClientService(Vertx vertx, int maxIdSize) {
+    this(vertx, maxIdSize, ConfigHolder.getLong("seqsvr.client.rpcTimeoutMs", DEFAULT_RPC_TIMEOUT_MS));
+  }
+
+  SeqClientService(Vertx vertx, int maxIdSize, long rpcTimeoutMs) {
     this.vertx = vertx;
     this.maxIdSize = maxIdSize;
+    this.rpcTimeoutMs = rpcTimeoutMs > 0 ? rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
     this.routeVersion = 0;
 
     PomeloMetrics.gauge("seqsvr.client.route.version", this, SeqClientService::getRouteVersion);
@@ -144,21 +156,41 @@ public class SeqClientService {
       + "(local version rejected it): id={}", routeVersion, consecutive, id);
   }
 
-  /** 连续过期达到阈值：向 Mediate 全量拉取路由表，强制采纳后重试。 */
+  /** 连续过期达到阈值：向 Mediate 全量拉取路由表（单飞合并并发请求），强制采纳后重试。 */
   private Future<Long> pullRouterFromMediate(int id, boolean increment, int attempt) {
+    return fetchRouterFromMediateSingleFlight()
+      .compose(v -> attempt(id, increment, attempt + 1))
+      .recover(err -> Future.failedFuture(new IllegalStateException(
+        "route outdated after retry: " + lastOutdatedMessage, err)));
+  }
+
+  private synchronized Future<Router> fetchRouterFromMediateSingleFlight() {
+    if (inFlightMediatePull != null) {
+      return inFlightMediatePull;
+    }
     PomeloMetrics.counter("seqsvr.client.mediate.pull.total").increment();
-    return vertx.eventBus().<JsonObject>request(SeqSvrAddresses.MEDIATE_GET_ROUTER, new JsonObject())
+    DeliveryOptions options = new DeliveryOptions().setSendTimeout(rpcTimeoutMs);
+    Future<Router> pull = vertx.eventBus()
+      .<JsonObject>request(SeqSvrAddresses.MEDIATE_GET_ROUTER, new JsonObject(), options)
       .map(msg -> msg.body().getJsonObject("router"))
       .compose(routerJson -> {
         if (routerJson == null) {
-          return Future.<Long>failedFuture(new IllegalStateException(
+          return Future.<Router>failedFuture(new IllegalStateException(
             "route outdated after retry: mediate returned no router"));
         }
-        forceAdoptRouter(routerJson.mapTo(Router.class), id, consecutiveOutdated.get());
-        return attempt(id, increment, attempt + 1);
-      })
-      .recover(err -> Future.failedFuture(new IllegalStateException(
-        "route outdated after retry: " + lastOutdatedMessage, err)));
+        Router fetched = routerJson.mapTo(Router.class);
+        forceAdoptRouter(fetched, -1, consecutiveOutdated.get());
+        return Future.succeededFuture(fetched);
+      });
+    inFlightMediatePull = pull;
+    pull.onComplete(ar -> {
+      synchronized (SeqClientService.this) {
+        if (inFlightMediatePull == pull) {
+          inFlightMediatePull = null;
+        }
+      }
+    });
+    return pull;
   }
 
   private Future<Long> fallbackOnTransportFailure(int id, boolean increment, int attempt, Throwable err) {
@@ -181,7 +213,8 @@ public class SeqClientService {
     JsonObject req = new JsonObject()
       .put("id", id)
       .put("version", routeVersion);
-    return vertx.eventBus().<JsonObject>request(address, req).map(Message::body);
+    DeliveryOptions options = new DeliveryOptions().setSendTimeout(rpcTimeoutMs);
+    return vertx.eventBus().<JsonObject>request(address, req, options).map(Message::body);
   }
 
   /**

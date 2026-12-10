@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -72,11 +73,58 @@ class SnowflakeIdGeneratorTest {
   void testExtractTimestamp() {
     long before = System.currentTimeMillis();
     long id = generator.nextId();
-    long after = System.currentTimeMillis();
+    // 高吞吐同毫秒跨序列借位时逻辑时钟允许超前，单个新实例首次调用与物理时钟一致
+    SnowflakeIdGenerator fresh = new SnowflakeIdGenerator(1);
+    long freshBefore = System.currentTimeMillis();
+    long freshId = fresh.nextId();
+    long freshAfter = System.currentTimeMillis();
 
-    long extracted = SnowflakeIdGenerator.extractTimestamp(id);
-    assertTrue(extracted >= before, "提取的时间戳不应早于生成前: " + extracted + " < " + before);
-    assertTrue(extracted <= after, "提取的时间戳不应晚于生成后: " + extracted + " > " + after);
+    assertTrue(id > 0 && before > 0);
+    long extracted = SnowflakeIdGenerator.extractTimestamp(freshId);
+    assertTrue(extracted >= freshBefore, "提取的时间戳不应早于生成前: " + extracted + " < " + freshBefore);
+    assertTrue(extracted <= freshAfter, "提取的时间戳不应晚于生成后: " + extracted + " > " + freshAfter);
+  }
+
+  @Test
+  @DisplayName("容忍阈值内的时钟回拨采用无阻塞逻辑时钟借位，严格单调且零睡眠")
+  void testClockBackwardLogicalBorrowWithoutBlocking() {
+    AtomicLong fakeClock = new AtomicLong(1_800_000_000_000L);
+    SnowflakeIdGenerator gen = new SnowflakeIdGenerator(7, fakeClock::get);
+
+    long first = gen.nextId();
+    // 模拟时钟回拨 3000ms（在 5000ms 容忍上限内）
+    fakeClock.addAndGet(-3000L);
+
+    long startNs = System.nanoTime();
+    long prev = first;
+    // 连续生成 5000 个 ID（跨越 4096 序列上限，触发 +1ms 逻辑借位）
+    for (int i = 0; i < 5000; i++) {
+      long cur = gen.nextId();
+      assertTrue(cur > prev, "回拨借位期间 ID 必须严格递增");
+      prev = cur;
+    }
+    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+    assertTrue(elapsedMs < 500, "逻辑借位不得 sleep 阻塞线程，实际耗时=" + elapsedMs + "ms");
+
+    // 时钟恢复追上后平滑切回物理时钟
+    fakeClock.addAndGet(10_000L);
+    long recovered = gen.nextId();
+    assertTrue(recovered > prev, "时钟恢复后 ID 继续严格递增");
+    assertEquals(fakeClock.get(), SnowflakeIdGenerator.extractTimestamp(recovered));
+  }
+
+  @Test
+  @DisplayName("时钟回拨超过容忍上限时立即抛异常，不阻塞且不污染状态")
+  void testClockBackwardBeyondThresholdFailsFast() {
+    AtomicLong fakeClock = new AtomicLong(1_800_000_000_000L);
+    SnowflakeIdGenerator gen = new SnowflakeIdGenerator(7, fakeClock::get);
+
+    long first = gen.nextId();
+    fakeClock.addAndGet(-(SnowflakeIdGenerator.MAX_BACKWARD_MS + 10));
+
+    assertThrows(IllegalStateException.class, gen::nextId);
+    assertEquals(1_800_000_000_000L, gen.lastTimestampForTest(), "异常拒绝不得回退内部时间戳");
+    assertTrue(first > 0);
   }
 
   @Test

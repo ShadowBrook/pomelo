@@ -16,10 +16,12 @@ public class InMemoryStreamStateStore implements StreamStateStore {
     final long recipientId;
     long bytes;
     long expireAtMs;
+    String owner;
 
     Entry(long botId, long recipientId) {
       this.botId = botId;
       this.recipientId = recipientId;
+      this.owner = "";
     }
   }
 
@@ -38,6 +40,21 @@ public class InMemoryStreamStateStore implements StreamStateStore {
     Entry entry = live(streamId);
     return Future.succeededFuture(
       entry == null ? null : new StreamExpectation(streamId, entry.botId, entry.recipientId));
+  }
+
+  @Override
+  public Future<ClaimResult> tryClaim(long streamId, String owner) {
+    Entry entry = live(streamId);
+    if (entry == null) {
+      return Future.succeededFuture(ClaimResult.NOT_FOUND);
+    }
+    synchronized (entry) {
+      if (entry.owner == null || entry.owner.isEmpty() || entry.owner.equals(owner)) {
+        entry.owner = owner;
+        return Future.succeededFuture(ClaimResult.CLAIMED);
+      }
+      return Future.succeededFuture(ClaimResult.CONFLICT);
+    }
   }
 
   @Override

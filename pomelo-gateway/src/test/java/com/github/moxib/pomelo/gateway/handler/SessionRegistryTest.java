@@ -136,4 +136,31 @@ public class SessionRegistryTest {
       ctx.completeNow();
     }));
   }
+
+  @Test
+  @DisplayName("二级索引按用户精确隔离，全部端下线后返回空列表")
+  void userSessionsSecondaryIndexIsolationAndCleanup(Vertx vertx, VertxTestContext ctx) {
+    SessionRegistry registry = new SessionRegistry(vertx);
+    FakeConnection u1Web = new FakeConnection();
+    FakeConnection u1Ios = new FakeConnection();
+    FakeConnection u2Web = new FakeConnection();
+
+    registry.register("u1", "web", 1L, u1Web, "alice", "Alice", null);
+    registry.register("u1", "ios", 1L, u1Ios, "alice", "Alice", null);
+    registry.register("u2", "web", 2L, u2Web, "bob", "Bob", null);
+
+    ctx.verify(() -> {
+      assertEquals(2, registry.getSessionsByUserId("u1").size());
+      assertEquals(1, registry.getSessionsByUserId("u2").size());
+      assertTrue(registry.getSessionsByUserId("u3").isEmpty());
+      assertTrue(registry.getSessionsByUserId(null).isEmpty());
+
+      registry.unregisterByConnection(u1Web);
+      assertEquals(1, registry.getSessionsByUserId("u1").size());
+      registry.unregisterByConnection(u1Ios);
+      assertTrue(registry.getSessionsByUserId("u1").isEmpty(), "全部端下线后应返回空列表");
+      assertEquals(1, registry.getSessionsByUserId("u2").size(), "其他用户会话不受影响");
+      ctx.completeNow();
+    });
+  }
 }

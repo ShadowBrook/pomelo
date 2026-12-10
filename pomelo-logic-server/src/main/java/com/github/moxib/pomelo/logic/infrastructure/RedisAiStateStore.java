@@ -34,6 +34,15 @@ public class RedisAiStateStore implements AiStateStore {
     return 0
     """;
 
+  /** 日配额原子递增并在首次创建时绑定 TTL，避免 INCR 与 EXPIRE 之间断连留下永不过期死键 */
+  private static final String ACQUIRE_QUOTA_LUA = """
+    local used = redis.call('INCR', KEYS[1])
+    if used == 1 then
+      redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+    return used
+    """;
+
   /** 上下文保留时长：一天没用就丢弃，避免长期占内存 */
   private static final long HISTORY_TTL_SECONDS = 86_400;
   /** 配额键保留两天（跨日边界读取不丢） */
@@ -96,15 +105,9 @@ public class RedisAiStateStore implements AiStateStore {
       return Future.succeededFuture(true);
     }
     String key = QUOTA_PREFIX + userId + ":" + LocalDate.now().format(DAY);
-    return send(Request.cmd(Command.INCR).arg(key))
-      .compose(resp -> {
-        long used = resp.toLong();
-        if (used == 1) {
-          return send(Request.cmd(Command.EXPIRE).arg(key).arg(QUOTA_TTL_SECONDS))
-            .map(v -> used <= dailyLimit);
-        }
-        return Future.succeededFuture(used <= dailyLimit);
-      });
+    return send(Request.cmd(Command.EVAL).arg(ACQUIRE_QUOTA_LUA).arg("1")
+        .arg(key).arg(Long.toString(QUOTA_TTL_SECONDS)))
+      .map(resp -> resp != null && resp.toLong() <= dailyLimit);
   }
 
   @Override

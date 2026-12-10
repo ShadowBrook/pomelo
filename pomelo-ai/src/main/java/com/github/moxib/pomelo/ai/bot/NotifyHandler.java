@@ -97,8 +97,9 @@ public final class NotifyHandler {
       LOG.info("无 stream_id 的消息（离线补拉或通道未开），跳过: sender={}", notify.getSenderId());
       return;
     }
-    if (notify.getMessage().getMsgTypeValue() != MSG_TYPE_TEXT_VALUE) {
-      LOG.info("非文本消息不回复: msgType={}", notify.getMessage().getMsgTypeValue());
+    int msgType = notify.getMessage().getMsgTypeValue();
+    if (msgType != MSG_TYPE_TEXT_VALUE && msgType != MSG_TYPE_MARKDOWN_VALUE) {
+      LOG.info("非文本消息不回复: msgType={}", msgType);
       return;
     }
     long streamId;
@@ -109,6 +110,12 @@ public final class NotifyHandler {
       return;
     }
     if (sessions.containsKey(streamId)) {
+      return;
+    }
+    int maxConcurrent = config.maxConcurrentStreams();
+    if (maxConcurrent > 0 && sessions.size() >= maxConcurrent) {
+      LOG.warn("活跃流已达并发上限 {}，跳过新请求: streamId={} sender={}",
+        maxConcurrent, streamId, notify.getSenderId());
       return;
     }
     String userText = notify.getMessage().getContent().toStringUtf8();
