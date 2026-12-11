@@ -28,7 +28,7 @@ public class CtrlService extends ServiceBase {
       return Future.succeededFuture(buildResponse(message, CMD_CTRL_RESP_VALUE, respBody));
     } catch (Exception e) {
       LOG.error("处理控制命令请求失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_CTRL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "处理控制命令失败：" + e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, CMD_CTRL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "处理控制命令失败，请稍后重试"));
     }
   }
 }

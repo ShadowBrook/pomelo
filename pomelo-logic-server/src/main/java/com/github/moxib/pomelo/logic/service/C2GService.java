@@ -39,9 +39,15 @@ public class C2GService extends ServiceBase {
   public C2GService(Vertx vertx, PushRouter pushRouter, GroupRepository groupRepo,
                     SeqClientService seqClient, SnowflakeIdGenerator snowflake,
                     MediaUrlSigner mediaUrlSigner) {
+    this(pushRouter, groupRepo, new GroupMemberContextCache(vertx, groupRepo), seqClient, snowflake, mediaUrlSigner);
+  }
+
+  public C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
+                    SeqClientService seqClient, SnowflakeIdGenerator snowflake,
+                    MediaUrlSigner mediaUrlSigner) {
     this.pushRouter = pushRouter;
     this.groupRepo = groupRepo;
-    this.memberCtxCache = new GroupMemberContextCache(vertx, groupRepo);
+    this.memberCtxCache = memberCtxCache;
     this.seqClient = seqClient;
     this.snowflake = snowflake;
     this.mediaUrlSigner = mediaUrlSigner;
@@ -134,7 +140,7 @@ public class C2GService extends ServiceBase {
     } catch (Exception e) {
       LOG.error("C2G 消息处理失败", e);
       return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "消息格式错误：" + e.getMessage()));
+        ErrorCode.BAD_REQUEST, "消息格式错误"));
     }
   }
 
@@ -185,13 +191,13 @@ public class C2GService extends ServiceBase {
   }
 
   private void pushToGroupMembers(GroupMsgContext ctx, long internalGroupId, long seq, long snowflakeId) {
-    groupRepo.findMembers(internalGroupId).onSuccess(members -> {
+    memberCtxCache.getMemberIds(internalGroupId).onSuccess(memberIds -> {
       byte[] body = buildC2GNotifyBody(ctx, seq, snowflakeId);
       int pushCount = 0;
-      for (GroupMemberRecord member : members) {
+      for (Long memberId : memberIds) {
         // 发送者也在推送目标内（多端同步）：发送者的其余端靠 clientMsgId
         // 与乐观气泡合并去重，发起端不会出现重复气泡
-        String targetUserId = String.valueOf(member.getUserId());
+        String targetUserId = String.valueOf(memberId);
         PushEnvelope env = new PushEnvelope(targetUserId, CMD_C2G_NOTIFY_VALUE, body);
         pushRouter.push(env);
         pushCount++;

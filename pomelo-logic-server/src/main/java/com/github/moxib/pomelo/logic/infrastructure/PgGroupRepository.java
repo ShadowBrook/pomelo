@@ -49,6 +49,10 @@ public class PgGroupRepository implements GroupRepository {
     ORDER BY gm.role DESC, gm.joined_at
     """;
 
+  private static final String FIND_MEMBER_IDS_SQL = """
+    SELECT user_id FROM im_group_member WHERE group_id = $1
+    """;
+
   private static final String ADD_MEMBER_SQL = """
     INSERT INTO im_group_member (id, group_id, user_id, role, joined_at)
     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (group_id, user_id) DO NOTHING
@@ -224,6 +228,19 @@ public class PgGroupRepository implements GroupRepository {
             .build());
         }
         return list;
+      });
+  }
+
+  @Override
+  public Future<List<Long>> findMemberIds(long groupId) {
+    return pool.preparedQuery(FIND_MEMBER_IDS_SQL)
+      .execute(Tuple.of(groupId))
+      .map(rows -> {
+        List<Long> ids = new ArrayList<>(rows.size());
+        for (Row row : rows) {
+          ids.add(row.getLong("user_id"));
+        }
+        return ids;
       });
   }
 

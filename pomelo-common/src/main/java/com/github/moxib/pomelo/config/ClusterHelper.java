@@ -12,7 +12,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.Yaml;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
@@ -150,24 +153,37 @@ public final class ClusterHelper {
   }
 
   /**
-   * 从 classpath 加载 YAML 配置文件。
+   * 优先从工作目录 {@code conf/config.yaml} 加载（与 {@link ConfigHolder} 同源），
+   * 不存在时再回退 classpath，避免两套配置加载路径发生漂移。
    */
   private static JsonObject loadYamlConfig() {
+    Path localPath = Path.of(YAML_PATH);
+    if (Files.isRegularFile(localPath)) {
+      try (InputStream in = Files.newInputStream(localPath)) {
+        return parseYaml(in);
+      } catch (IOException e) {
+        LOG.warn("Failed to load local {}: {}, falling back to classpath", YAML_PATH, e.getMessage());
+      }
+    }
     try (InputStream in = ClusterHelper.class.getClassLoader().getResourceAsStream(YAML_PATH)) {
       if (in == null) {
-        LOG.warn("config.yaml not found on classpath, using defaults");
+        LOG.warn("config.yaml not found on filesystem or classpath, using defaults");
         return new JsonObject();
       }
-      Yaml yaml = new Yaml();
-      Map<String, Object> map = yaml.load(in);
-      if (map == null) {
-        return new JsonObject();
-      }
-      return new JsonObject(map);
+      return parseYaml(in);
     } catch (Exception e) {
       LOG.warn("Failed to load config.yaml: {}, using defaults", e.getMessage());
       return new JsonObject();
     }
+  }
+
+  private static JsonObject parseYaml(InputStream in) {
+    Yaml yaml = new Yaml();
+    Map<String, Object> map = yaml.load(in);
+    if (map == null) {
+      return new JsonObject();
+    }
+    return new JsonObject(map);
   }
 
   /**
@@ -202,8 +218,9 @@ public final class ClusterHelper {
             .toLowerCase();
         // 将下划线转为驼峰命名，匹配 config.yaml 中的字段名
         // POMELO_REDIS_CLUSTER_KEY_NAMESPACE → keyNamespace
-        result.put(toCamelCase(fieldName), value);
-        LOG.debug("Env override: {} -> {}", key, toCamelCase(fieldName));
+        String camel = toCamelCase(fieldName);
+        result.put(camel, value);
+        LOG.debug("Env override: {} -> {} = {}", key, camel, ConfigHolder.redactIfSensitive(camel, value));
       }
     });
     return result;

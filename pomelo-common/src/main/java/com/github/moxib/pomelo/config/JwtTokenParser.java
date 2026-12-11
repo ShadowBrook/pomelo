@@ -98,6 +98,22 @@ public class JwtTokenParser {
     return payload != null ? payload.getLong("exp", 0L) : 0L;
   }
 
+  /** 解析 token payload 中的 iat（秒级 Unix 时间戳） */
+  public long getIssuedAt(String token) {
+    JsonObject payload = parsePayload(token);
+    return payload != null ? payload.getLong("iat", 0L) : 0L;
+  }
+
+  /** 解析 token payload 中的用户 id 字符串（优先 numeric id，回退 sub） */
+  public String getUserId(String token) {
+    JsonObject payload = parsePayload(token);
+    if (payload == null) {
+      return null;
+    }
+    long id = payload.getLong("id", 0L);
+    return id != 0 ? String.valueOf(id) : payload.getString("sub");
+  }
+
   private JsonObject parsePayload(String token) {
     try {
       String[] parts = token.split("\\.");

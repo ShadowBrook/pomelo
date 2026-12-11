@@ -32,7 +32,7 @@ public class AuthService extends ServiceBase {
       return Future.succeededFuture(buildErrorResp(message, CMD_AUTH_RESP_VALUE, ErrorCode.BAD_REQUEST, "Unknown auth cmd"));
     } catch (Exception e) {
       LOG.error("Auth 处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_AUTH_RESP_VALUE, ErrorCode.INTERNAL_ERROR, e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, CMD_AUTH_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "认证处理失败，请稍后重试"));
     }
   }
 

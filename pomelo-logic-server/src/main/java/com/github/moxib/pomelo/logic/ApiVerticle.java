@@ -1,5 +1,7 @@
 package com.github.moxib.pomelo.logic;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.config.JwtTokenParser;
 import com.github.moxib.pomelo.config.SessionRouteTable;
@@ -14,7 +16,13 @@ import com.github.moxib.pomelo.logic.service.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.service.MinioMediaUrlSigner;
 import com.github.moxib.pomelo.logic.service.TermsOfService;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import com.github.moxib.pomelo.resilience.VertxRateLimiter;
+import io.github.resilience4j.ratelimiter.RateLimiter;
+import io.github.resilience4j.ratelimiter.RateLimiterConfig;
+import io.github.resilience4j.ratelimiter.RequestNotPermitted;
+import io.micrometer.core.instrument.Counter;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
@@ -36,9 +44,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
@@ -110,6 +121,18 @@ public class ApiVerticle extends VerticleBase {
   static final int RESET_MAX_ATTEMPTS = 5;
   /** HTTP JSON 请求体硬上限（1MB，媒体上传走对象存储 presigned PUT，不经此入口） */
   private static final long MAX_HTTP_BODY_BYTES = 1024L * 1024L;
+  /** 认证敏感接口单 IP 限流（每分钟最多 30 次，非阻塞快速失败） */
+  private static final int AUTH_RATE_LIMIT_MAX = 30;
+  private static final Duration AUTH_RATE_LIMIT_WINDOW = Duration.ofSeconds(60);
+  private static final int AUTH_RATE_LIMIT_MAX_IPS = 10_000;
+  private static final RateLimiterConfig AUTH_RATE_LIMIT_CONFIG =
+    VertxRateLimiter.nonBlockingConfig(AUTH_RATE_LIMIT_MAX, AUTH_RATE_LIMIT_WINDOW);
+  private static final Counter AUTH_RATE_LIMIT_REJECTED =
+    PomeloMetrics.counter("pomelo.http.auth.ratelimit.rejected");
+  private final Cache<String, RateLimiter> authRateLimiters = Caffeine.newBuilder()
+    .maximumSize(AUTH_RATE_LIMIT_MAX_IPS)
+    .expireAfterAccess(Duration.ofMinutes(5))
+    .build();
   /** 登录失败统一对外文案（不区分用户名不存在与密码错误，防止枚举） */
   static final String INVALID_CREDENTIALS_MSG = "用户名或密码错误";
 
@@ -169,13 +192,13 @@ public class ApiVerticle extends VerticleBase {
         router.get("/api/health").handler(this::health);
         // Prometheus 指标（seqsvr 客户端 + Vert.x 内建）；compose 端口绑 127.0.0.1，不外泄
         router.get("/metrics").handler(this::metrics);
-        router.post("/api/user/register").handler(this::register);
-        router.post("/api/user/login").handler(this::login);
+        router.post("/api/user/register").handler(ctx -> withRateLimit(ctx, this::register));
+        router.post("/api/user/login").handler(ctx -> withRateLimit(ctx, this::login));
         router.post("/api/user/change-password").handler(this::changePassword);
         router.post("/api/user/bind-email").handler(this::bindEmail);
         // 找回密码：request 发验证码邮件（Redis 存码 + 冷却），confirm 校验后改密
-        router.post("/api/user/password-reset/request").handler(this::passwordResetRequest);
-        router.post("/api/user/password-reset/confirm").handler(this::passwordResetConfirm);
+        router.post("/api/user/password-reset/request").handler(ctx -> withRateLimit(ctx, this::passwordResetRequest));
+        router.post("/api/user/password-reset/confirm").handler(ctx -> withRateLimit(ctx, this::passwordResetConfirm));
         // 服务条款（公开；三端共用一份文案，避免各自维护漂移）
         router.get("/api/legal/terms").handler(this::terms);
         // 以下三个接口要求登录；好友列表/待处理申请的身份只取凭证（见 loginUserId）
@@ -364,7 +387,10 @@ public class ApiVerticle extends VerticleBase {
             }
             pgPool.preparedQuery(UPDATE_PASSWORD_SQL)
               .execute(Tuple.of(hashPassword(newPassword), System.currentTimeMillis(), id))
-              .onSuccess(r -> ok(ctx, 200, new JsonObject().put("message", "密码已修改")))
+              .onSuccess(r -> {
+                TokenService.get(vertx).revokeUserTokensBeforeNow(id);
+                ok(ctx, 200, new JsonObject().put("message", "密码已修改"));
+              })
               .onFailure(e -> fail(ctx, 500, "修改失败"));
           })
           .onFailure(e -> fail(ctx, 500, "修改失败"));
@@ -518,6 +544,7 @@ public class ApiVerticle extends VerticleBase {
               case MATCHED_AND_CONSUMED -> pgPool.preparedQuery(UPDATE_PASSWORD_SQL)
                 .execute(Tuple.of(hashPassword(newPassword), System.currentTimeMillis(), id))
                 .onSuccess(r -> {
+                  TokenService.get(vertx).revokeUserTokensBeforeNow(id);
                   LOG.info("找回密码成功: userId={}", id);
                   ok(ctx, 200, new JsonObject().put("message", "密码已重置，请用新密码登录"));
                 })
@@ -668,14 +695,16 @@ public class ApiVerticle extends VerticleBase {
   /**
    * 批量查询在线状态。在线 = 有 session 路由 且 指向的节点存活，
    * 与推送路由(PushRouter)判断一致，崩溃残留路由不会误报在线。
+   * 同一批好友内按 nodeId 复用存活探测 Future，避免 N 个好友对同一网关节点重复查询 Redis。
    */
   private Future<List<Boolean>> batchIsOnline(List<String> userIds) {
     if (userIds == null || userIds.isEmpty()) {
       return Future.succeededFuture(List.of());
     }
+    Map<String, Future<Boolean>> nodeAliveMemo = new HashMap<>();
     List<Future<Boolean>> futures = new ArrayList<>(userIds.size());
     for (String uid : userIds) {
-      futures.add(isOnline(uid));
+      futures.add(isOnline(uid, nodeAliveMemo));
     }
     return Future.all(futures).map(cf -> {
       List<Boolean> result = new ArrayList<>(futures.size());
@@ -686,17 +715,17 @@ public class ApiVerticle extends VerticleBase {
     });
   }
 
-  /**
-   * 在线 = 任一端型有 session 路由 且 指向的节点存活，
-   * 与推送路由(PushRouter)判断一致，崩溃残留路由不会误报在线。
-   */
-  private Future<Boolean> isOnline(String userId) {
+  private Future<Boolean> isOnline(String userId, Map<String, Future<Boolean>> nodeAliveMemo) {
     return routeTable.resolveAll(userId)
       .compose(routes -> {
         if (routes.isEmpty()) {
           return Future.succeededFuture(false);
         }
-        return Future.all(routes.values().stream().map(routeTable::isNodeAlive).toList())
+        List<Future<Boolean>> checks = new ArrayList<>(routes.size());
+        for (String nodeId : routes.values()) {
+          checks.add(nodeAliveMemo.computeIfAbsent(nodeId, routeTable::isNodeAlive));
+        }
+        return Future.all(checks)
           .map(cf -> {
             for (int i = 0; i < cf.size(); i++) {
               if (cf.<Boolean>resultAt(i)) {
@@ -728,5 +757,42 @@ public class ApiVerticle extends VerticleBase {
     random.nextBytes(salt);
     String saltStr = Base64.getEncoder().encodeToString(salt);
     return strategy.hash("pbkdf2", null, saltStr, password);
+  }
+
+  private void withRateLimit(RoutingContext ctx, Handler<RoutingContext> delegate) {
+    String ip = clientIp(ctx);
+    RateLimiter limiter = rateLimiterForIp(ip);
+    VertxRateLimiter.<Void>executeFuture(limiter, () -> {
+      delegate.handle(ctx);
+      return Future.succeededFuture();
+    }).onFailure(err -> {
+      if (err instanceof RequestNotPermitted) {
+        AUTH_RATE_LIMIT_REJECTED.increment();
+        fail(ctx, 429, "请求过于频繁，请稍后再试");
+        return;
+      }
+      LOG.error("认证请求处理异常 ip={}", ip, err);
+      if (!ctx.response().ended()) {
+        fail(ctx, 500, "服务器内部错误");
+      }
+    });
+  }
+
+  RateLimiter rateLimiterForIp(String ip) {
+    return authRateLimiters.get(ip, k -> RateLimiter.of("auth:" + k, AUTH_RATE_LIMIT_CONFIG));
+  }
+
+  boolean allowAuthRequest(String ip) {
+    return rateLimiterForIp(ip).acquirePermission();
+  }
+
+  private static String clientIp(RoutingContext ctx) {
+    String xff = ctx.request().getHeader("X-Forwarded-For");
+    if (xff != null && !xff.isBlank()) {
+      int comma = xff.indexOf(',');
+      return (comma > 0 ? xff.substring(0, comma) : xff).trim();
+    }
+    var addr = ctx.request().remoteAddress();
+    return addr != null ? addr.hostAddress() : "unknown";
   }
 }

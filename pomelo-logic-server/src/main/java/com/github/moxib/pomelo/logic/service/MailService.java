@@ -1,6 +1,10 @@
 package com.github.moxib.pomelo.logic.service;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.resilience.VertxCircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.ext.mail.MailClient;
@@ -9,6 +13,8 @@ import io.vertx.ext.mail.MailMessage;
 import io.vertx.ext.mail.StartTLSOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
 
 /**
  * 邮件发送（vertx-mail-client，全程异步非阻塞，不占业务线程）。
@@ -20,11 +26,31 @@ public class MailService {
 
   private static final Logger LOG = LoggerFactory.getLogger(MailService.class);
 
+  private static final CircuitBreakerRegistry REGISTRY = CircuitBreakerRegistry.of(
+    CircuitBreakerConfig.custom()
+      .slidingWindowSize(20)
+      .minimumNumberOfCalls(5)
+      .failureRateThreshold(50)
+      .waitDurationInOpenState(Duration.ofSeconds(30))
+      .permittedNumberOfCallsInHalfOpenState(3)
+      .build()
+  );
+
+  static {
+    VertxCircuitBreaker.bindMetrics(REGISTRY);
+  }
+
   private final Vertx vertx;
+  private final CircuitBreaker circuitBreaker;
   private volatile MailClient client;
 
   public MailService(Vertx vertx) {
+    this(vertx, REGISTRY.circuitBreaker("mail"));
+  }
+
+  MailService(Vertx vertx, CircuitBreaker circuitBreaker) {
     this.vertx = vertx;
+    this.circuitBreaker = circuitBreaker;
   }
 
   /** 是否已配置 SMTP（未配置时发送前就该拒绝，避免"请求成功但邮件没发出去"） */
@@ -54,8 +80,8 @@ public class MailService {
       .setTo(to)
       .setSubject(subject)
       .setText(text);
-    return client().sendMail(message)
-      .map((Void) null)
+    return VertxCircuitBreaker.executeFuture(circuitBreaker,
+      () -> client().sendMail(message).map((Void) null))
       .onSuccess(r -> LOG.info("邮件已发送: to={} subject={}", mask(to), subject))
       .onFailure(e -> LOG.warn("邮件发送失败: to={} err={}", mask(to), e.getMessage()));
   }
