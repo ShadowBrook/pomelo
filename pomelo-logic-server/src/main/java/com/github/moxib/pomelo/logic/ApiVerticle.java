@@ -765,7 +765,7 @@ public class ApiVerticle extends VerticleBase {
     VertxRateLimiter.<Void>executeFuture(limiter, () -> {
       delegate.handle(ctx);
       return Future.succeededFuture();
-    }).onFailure(err -> {
+    }, vertx).onFailure(err -> {
       if (err instanceof RequestNotPermitted) {
         AUTH_RATE_LIMIT_REJECTED.increment();
         fail(ctx, 429, "请求过于频繁，请稍后再试");

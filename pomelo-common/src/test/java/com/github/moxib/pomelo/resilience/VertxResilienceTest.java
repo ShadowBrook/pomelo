@@ -4,6 +4,7 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.ratelimiter.RateLimiter;
+import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -97,5 +98,25 @@ class VertxResilienceTest {
         assertEquals(2, invocations.get());
         ctx.completeNow();
       }));
+  }
+
+  @Test
+  void rateLimiterSchedulesDelayedExecutionOnVertxTimer(Vertx vertx, VertxTestContext ctx) {
+    RateLimiterConfig config = RateLimiterConfig.custom()
+      .limitForPeriod(1)
+      .limitRefreshPeriod(Duration.ofMillis(80))
+      .timeoutDuration(Duration.ofMillis(500))
+      .build();
+    RateLimiter limiter = RateLimiter.of("test-rl-delayed", config);
+
+    vertx.runOnContext(v -> VertxRateLimiter.executeFuture(limiter, () -> Future.succeededFuture("first"), vertx)
+      .compose(first -> {
+        assertEquals("first", first);
+        return VertxRateLimiter.executeFuture(limiter, () -> Future.succeededFuture("second"), vertx);
+      })
+      .onComplete(ctx.succeeding(second -> {
+        assertEquals("second", second);
+        ctx.completeNow();
+      })));
   }
 }
