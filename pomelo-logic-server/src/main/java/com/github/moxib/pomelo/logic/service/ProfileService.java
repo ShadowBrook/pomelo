@@ -124,7 +124,7 @@ public class ProfileService extends ServiceBase {
     } catch (Exception e) {
       LOG.error("资料更新请求处理失败", e);
       return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
-        ErrorCode.INTERNAL_ERROR, "处理失败：" + e.getMessage()));
+        ErrorCode.INTERNAL_ERROR, "资料更新请求格式错误"));
     }
   }
 

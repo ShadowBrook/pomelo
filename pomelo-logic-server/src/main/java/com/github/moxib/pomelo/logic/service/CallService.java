@@ -23,6 +23,7 @@ import com.github.moxib.pomelo.proto.group.GroupProto;
 import com.github.moxib.pomelo.seqsvr.client.SeqClientService;
 import com.google.protobuf.ByteString;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
@@ -34,6 +35,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 import static com.github.moxib.pomelo.proto.call.CallProto.CallEndReason.END_REASON_CANCEL_VALUE;
 import static com.github.moxib.pomelo.proto.call.CallProto.CallEndReason.END_REASON_HANGUP_VALUE;
@@ -90,6 +92,8 @@ public class CallService extends ServiceBase {
   private final Map<String, Long> ringTimers = new ConcurrentHashMap<>();
   /** callId → 通话上限定时器（接通时挂） */
   private final Map<String, Long> maxTimers = new ConcurrentHashMap<>();
+  /** callId → 串行操作链，防止多被叫并发接听导致 session.accepted 读改写丢更新 */
+  private final Map<String, Future<Void>> callOpChains = new ConcurrentHashMap<>();
 
   private final SecureRandom random = new SecureRandom();
 
@@ -340,7 +344,11 @@ public class CallService extends ServiceBase {
     if (req.callId() == null || req.callId().isBlank()) {
       return Future.succeededFuture(buildErrorResp(message, CMD_CALL_ACCEPT_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
     }
-    return store.getSession(req.callId()).compose(session -> {
+    return serializeByCallId(req.callId(), () -> doAccept(message, req.callId(), uid));
+  }
+
+  private Future<ImMessage> doAccept(ImMessage message, String callId, long uid) {
+    return store.getSession(callId).compose(session -> {
       // 身份只信 varHeader：主叫自己与未受邀者一律拒绝；被叫拒接后已从会话移除
       if (session == null || !session.canJoin(uid)) {
         return Future.succeededFuture(buildErrorResp(message, CMD_CALL_ACCEPT_RESP_VALUE,
@@ -401,6 +409,18 @@ public class CallService extends ServiceBase {
         return Future.succeededFuture(buildResponse(message, CMD_CALL_ACCEPT_RESP_VALUE, resp));
       });
     });
+  }
+
+  /** 按 callId 串行化状态变更（如多被叫并发接听），避免读-改-写 session.accepted 丢更新 */
+  private <T> Future<T> serializeByCallId(String callId, Supplier<Future<T>> op) {
+    Promise<T> result = Promise.promise();
+    callOpChains.compute(callId, (id, prev) -> {
+      Future<Void> gate = prev != null ? prev : Future.succeededFuture();
+      Future<T> next = gate.recover(e -> Future.<Void>succeededFuture()).compose(v -> op.get());
+      next.onComplete(result);
+      return next.<Void>mapEmpty().recover(e -> Future.<Void>succeededFuture());
+    });
+    return result.future();
   }
 
   // ------------------------------------------------------------------

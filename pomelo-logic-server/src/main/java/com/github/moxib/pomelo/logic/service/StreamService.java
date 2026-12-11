@@ -168,7 +168,7 @@ public class StreamService extends ServiceBase {
       LOG.error("StreamPublishReq 解码失败", e);
       type.set("unknown");
       return Future.succeededFuture(
-        buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "分片格式错误：" + e.getMessage()));
+        buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "分片格式错误"));
     }
   }
 

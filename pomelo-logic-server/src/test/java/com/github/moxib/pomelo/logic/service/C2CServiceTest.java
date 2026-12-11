@@ -94,6 +94,8 @@ class C2CServiceTest {
       .setMessage(message)
       .build()
       .toByteArray();
+    Map<String, String> headers = new HashMap<>();
+    headers.put("userId", String.valueOf(senderId));
     return ImMessage.builder()
       .magic(ImMessage.MAGIC_NUMBER)
       .version(ImMessage.WIRE_PROTOCOL_VERSION)
@@ -101,7 +103,7 @@ class C2CServiceTest {
       .cmd(CommonProto.Cmd.CMD_C2C_REQ_VALUE)
       .messageId("m-1")
       .body(body)
-      .varHeaders(new HashMap<>())
+      .varHeaders(headers)
       .build();
   }
 
@@ -280,5 +282,42 @@ class C2CServiceTest {
     assertTrue(done2.await(10, TimeUnit.SECONDS));
     assertNotNull(plainNotify.get());
     assertFalse(plainNotify.get().getMessage().containsExt("stream_id"), "普通收件人不应携带 stream_id");
+  }
+
+  @Test
+  @DisplayName("varHeader 缺失 userId 时拒绝请求，不回退信任 body.senderId")
+  void rejectsMissingSenderHeader() throws Exception {
+    SeqClientService seqClient = new SeqClientService(vertx) {
+      @Override
+      public Future<Long> fetchNextSequence(long id) { return Future.succeededFuture(42L); }
+    };
+    C2CService service = new C2CService(new PushRouter(vertx), stubRepo(), seqClient,
+      new SnowflakeIdGenerator(1), (msgType, content) -> content);
+
+    CommonProto.MessageContent message = CommonProto.MessageContent.newBuilder()
+      .setMsgTypeValue(1)
+      .setContent(ByteString.copyFromUtf8("hello"))
+      .setTimestamp(System.currentTimeMillis())
+      .build();
+    byte[] body = ChatProto.C2CReq.newBuilder()
+      .setSenderId(100L)
+      .setRecipientId(200L)
+      .setMessageId(1L)
+      .setMessage(message)
+      .build()
+      .toByteArray();
+    ImMessage unauthenticated = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER)
+      .version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0)
+      .cmd(CommonProto.Cmd.CMD_C2C_REQ_VALUE)
+      .messageId("m-unauth")
+      .body(body)
+      .varHeaders(new HashMap<>())
+      .build();
+
+    ImMessage resp = service.process(unauthenticated).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    ChatProto.C2CResp parsed = ChatProto.C2CResp.parseFrom(resp.getBody());
+    assertEquals(401, parsed.getCode(), "缺少会话身份头时应返回 401 UNAUTHORIZED");
   }
 }

@@ -16,6 +16,7 @@ import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -56,6 +57,8 @@ public class SeqClientService {
   private final long rpcTimeoutMs;
   private volatile int routeVersion;
   private volatile Router cacheRouter;
+  /** 按 section 维度记录连续 ROUTE_OUTDATED 次数，避免其他号段的健康请求清零本号段逃生进度 */
+  private final ConcurrentHashMap<Integer, AtomicInteger> outdatedBySection = new ConcurrentHashMap<>();
   private final AtomicInteger consecutiveOutdated = new AtomicInteger();
   private volatile String lastOutdatedMessage = "";
   private Future<Router> inFlightMediatePull;
@@ -110,7 +113,9 @@ public class SeqClientService {
     if (code == SeqSvrConstants.ALLOC_CODE_ROUTE_OUTDATED) {
       lastOutdatedMessage = resp.getString("message", "");
       PomeloMetrics.counter("seqsvr.client.route.outdated.total").increment();
-      int consecutive = consecutiveOutdated.incrementAndGet();
+      int section = id / SeqSvrConstants.SECTION_SIZE;
+      int consecutive = outdatedBySection.computeIfAbsent(section, k -> new AtomicInteger()).incrementAndGet();
+      consecutiveOutdated.set(consecutive);
       boolean adopted = updateRouteFrom(resp);
       if (!adopted && consecutive >= FORCE_ADOPT_AFTER) {
         JsonObject routerJson = resp.getJsonObject("router");
@@ -122,7 +127,7 @@ public class SeqClientService {
       }
       if (attempt >= MAX_RETRY) {
         if (consecutive >= MEDIATE_PULL_AFTER) {
-          return pullRouterFromMediate(id, increment, attempt);
+          return pullRouterFromMediate(id, increment, attempt, consecutive);
         }
         if (adopted) {
           return delayedRetry(resp, id, increment, attempt);
@@ -132,6 +137,7 @@ public class SeqClientService {
       }
       return delayedRetry(resp, id, increment, attempt);
     }
+    outdatedBySection.remove(id / SeqSvrConstants.SECTION_SIZE);
     consecutiveOutdated.set(0);
     processRouteInResponse(resp);
     return Future.succeededFuture(resp.getLong("seq"));
@@ -157,14 +163,14 @@ public class SeqClientService {
   }
 
   /** 连续过期达到阈值：向 Mediate 全量拉取路由表（单飞合并并发请求），强制采纳后重试。 */
-  private Future<Long> pullRouterFromMediate(int id, boolean increment, int attempt) {
-    return fetchRouterFromMediateSingleFlight()
+  private Future<Long> pullRouterFromMediate(int id, boolean increment, int attempt, int consecutive) {
+    return fetchRouterFromMediateSingleFlight(consecutive)
       .compose(v -> attempt(id, increment, attempt + 1))
       .recover(err -> Future.failedFuture(new IllegalStateException(
         "route outdated after retry: " + lastOutdatedMessage, err)));
   }
 
-  private synchronized Future<Router> fetchRouterFromMediateSingleFlight() {
+  private synchronized Future<Router> fetchRouterFromMediateSingleFlight(int consecutive) {
     if (inFlightMediatePull != null) {
       return inFlightMediatePull;
     }
@@ -179,7 +185,7 @@ public class SeqClientService {
             "route outdated after retry: mediate returned no router"));
         }
         Router fetched = routerJson.mapTo(Router.class);
-        forceAdoptRouter(fetched, -1, consecutiveOutdated.get());
+        forceAdoptRouter(fetched, -1, consecutive);
         return Future.succeededFuture(fetched);
       });
     inFlightMediatePull = pull;

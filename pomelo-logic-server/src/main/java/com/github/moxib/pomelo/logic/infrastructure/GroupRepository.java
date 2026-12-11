@@ -4,6 +4,7 @@ import com.github.moxib.pomelo.logic.model.GroupInfo;
 import com.github.moxib.pomelo.logic.model.GroupMemberRecord;
 import io.vertx.core.Future;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -22,6 +23,19 @@ public interface GroupRepository {
   Future<List<GroupInfo>> findGroupsByUserId(long userId);
 
   Future<List<GroupMemberRecord>> findMembers(long groupId);
+
+  /**
+   * 仅查询群成员用户 ID 列表（群消息推送扇出用，免去 JOIN im_user）。
+   */
+  default Future<List<Long>> findMemberIds(long groupId) {
+    return findMembers(groupId).map(list -> {
+      List<Long> ids = new ArrayList<>(list.size());
+      for (GroupMemberRecord m : list) {
+        ids.add(m.getUserId());
+      }
+      return ids;
+    });
+  }
 
   Future<Void> addMember(long id, long groupId, long userId, int role, long now);
 

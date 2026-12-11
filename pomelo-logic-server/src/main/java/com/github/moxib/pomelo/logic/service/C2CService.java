@@ -22,12 +22,16 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE;
 import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 public class C2CService extends ServiceBase {
 
   private static final Logger LOG = LoggerFactory.getLogger(C2CService.class);
+
+  /** 单条消息正文最大字节数（256KB，防超长内容撑爆单行存储与内存） */
+  private static final int MAX_CONTENT_BYTES = 262_144;
 
   private final PushRouter pushRouter;
   private final MessageRepository messageRepo;
@@ -65,15 +69,22 @@ public class C2CService extends ServiceBase {
     try {
       C2CRequest req = decode(message, C2CRequest.class);
       C2CRequest.MessageBody msg = req.message();
-      String senderUserId = extractSenderUserId(message, req.senderId());
+      // 身份只信 gateway 规范化后的 varHeader；缺失即未认证，绝不回退读取 body 中的 senderId
+      String senderUserId = getUserIdFromHeaders(message);
+      if (senderUserId == null || senderUserId.isEmpty()) {
+        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
+      }
       String recipientUserId = req.recipientId();
       String content = msg.content();
       int msgType = msg.msgType();
       long clientMsgId = resolveClientMsgId(req.messageId(), message);
       long timestamp = req.timestamp() != 0 ? req.timestamp() : System.currentTimeMillis();
 
-      if (senderUserId == null || senderUserId.isEmpty() || recipientUserId == null || recipientUserId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "senderId 和 recipientId 不能为空"));
+      if (recipientUserId == null || recipientUserId.isEmpty()) {
+        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "recipientId 不能为空"));
+      }
+      if (content != null && content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
+        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息内容超过大小上限"));
       }
 
       Map<String, String> varHeaders = message.getVarHeaders();
@@ -110,7 +121,7 @@ public class C2CService extends ServiceBase {
         .map(result -> buildC2CResponse(message, result));
     } catch (Exception e) {
       LOG.error("C2C 消息处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息格式错误：" + e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息格式错误"));
     }
   }
 
@@ -268,11 +279,6 @@ public class C2CService extends ServiceBase {
       .setMessageId(result.getMessageId()).setServerTime(result.getServerTime())
       .setSeq(result.getSeq()).build();
     return buildResponse(request, CMD_C2C_RESP_VALUE, respBody);
-  }
-
-  private String extractSenderUserId(ImMessage message, String bodySenderId) {
-    String hdrUserId = getUserIdFromHeaders(message);
-    return hdrUserId != null ? hdrUserId : bodySenderId;
   }
 
   /**

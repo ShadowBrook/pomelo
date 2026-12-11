@@ -59,7 +59,7 @@ public class AckService extends ServiceBase {
         });
     } catch (Exception e) {
       LOG.error("ACK 处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "ACK 格式错误: " + e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "ACK 请求格式错误"));
     }
   }
 

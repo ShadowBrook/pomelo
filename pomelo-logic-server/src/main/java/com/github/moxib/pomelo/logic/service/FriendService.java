@@ -24,7 +24,7 @@ public class FriendService extends ServiceBase {
 
   private static final String SEARCH_SQL = """
     SELECT id, user_name, nickname, avatar FROM im_user
-    WHERE user_name LIKE $1 OR nickname LIKE $1 LIMIT $2
+    WHERE user_name LIKE $1 ESCAPE '\\' OR nickname LIKE $1 ESCAPE '\\' LIMIT $2
     """;
   private static final String INSERT_FRIEND_SQL = """
     INSERT INTO im_friend (user_id, friend_id, status, created_at)
@@ -78,7 +78,7 @@ public class FriendService extends ServiceBase {
       return Future.succeededFuture(buildErrorResp(message, friendRespCmdFor(cmd), ErrorCode.BAD_REQUEST, "未知好友操作"));
     } catch (Exception e) {
       LOG.error("好友操作失败 cmd={}", cmd, e);
-      return Future.succeededFuture(buildErrorResp(message, friendRespCmdFor(cmd), ErrorCode.INTERNAL_ERROR, "操作失败: " + e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, friendRespCmdFor(cmd), ErrorCode.INTERNAL_ERROR, "操作失败，请稍后重试"));
     }
   }
 
@@ -90,9 +90,17 @@ public class FriendService extends ServiceBase {
       return Future.succeededFuture(buildErrorResp(message, CMD_FRIEND_SEARCH_RESP_VALUE, ErrorCode.BAD_REQUEST, "keyword 不能为空"));
     }
 
+    String escaped = escapeLike(keyword.trim());
     return pgPool.preparedQuery(SEARCH_SQL)
-      .execute(Tuple.of("%" + keyword + "%", searchLimit))
+      .execute(Tuple.of("%" + escaped + "%", searchLimit))
       .map(rows -> buildResponse(message, CMD_FRIEND_SEARCH_RESP_VALUE, buildSearchBody(rows)));
+  }
+
+  /** 转义 SQL LIKE 通配符，防止输入 % / _ 触发全表模糊匹配 */
+  static String escapeLike(String raw) {
+    return raw.replace("\\", "\\\\")
+      .replace("%", "\\%")
+      .replace("_", "\\_");
   }
 
   private Object buildSearchBody(Iterable<Row> rows) {
@@ -113,11 +121,19 @@ public class FriendService extends ServiceBase {
     long now = System.currentTimeMillis();
     return pgPool.preparedQuery(INSERT_FRIEND_SQL).execute(Tuple.of(ids.userId, ids.friendId, now))
       .compose(r -> {
-        if (r.rowCount() == 0) return Future.failedFuture("已申请或已是好友");
+        if (r.rowCount() == 0) {
+          return Future.succeededFuture(buildErrorResp(message, CMD_FRIEND_ADD_RESP_VALUE,
+            ErrorCode.CONFLICT, "已申请或已是好友"));
+        }
         LOG.info("好友申请: userId={} friendId={}", ids.userId, ids.friendId);
         publishFriendNotify(ids.friendId, CMD_FRIEND_ADD_NOTIFY_VALUE, ids.userId);
         return Future.succeededFuture(buildFriendResp(message, CMD_FRIEND_ADD_RESP_VALUE, "申请已发送"));
-      }).recover(e -> Future.succeededFuture(buildErrorResp(message, CMD_FRIEND_ADD_RESP_VALUE, ErrorCode.CONFLICT, e.getMessage())));
+      })
+      .recover(e -> {
+        LOG.warn("好友申请失败 userId={} friendId={}: {}", ids.userId, ids.friendId, e.getMessage());
+        return Future.succeededFuture(buildErrorResp(message, CMD_FRIEND_ADD_RESP_VALUE,
+          ErrorCode.INTERNAL_ERROR, "好友申请失败，请稍后重试"));
+      });
   }
 
   private Future<ImMessage> handleAccept(ImMessage message) {

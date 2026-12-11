@@ -76,7 +76,7 @@ public class PullService extends ServiceBase {
       }
     } catch (Exception e) {
       LOG.error("处理拉取请求失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_PULL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "处理失败：" + e.getMessage()));
+      return Future.succeededFuture(buildErrorResp(message, CMD_PULL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "拉取消息失败，请稍后重试"));
     }
   }
 
