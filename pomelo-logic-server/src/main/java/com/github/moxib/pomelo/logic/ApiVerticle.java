@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.logic;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.moxib.pomelo.common.ClientIpUtil;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.config.JwtTokenParser;
 import com.github.moxib.pomelo.config.SessionRouteTable;
@@ -760,7 +761,7 @@ public class ApiVerticle extends VerticleBase {
   }
 
   private void withRateLimit(RoutingContext ctx, Handler<RoutingContext> delegate) {
-    String ip = clientIp(ctx);
+    String ip = ClientIpUtil.resolve(ctx.request());
     RateLimiter limiter = rateLimiterForIp(ip);
     VertxRateLimiter.<Void>executeFuture(limiter, () -> {
       delegate.handle(ctx);
@@ -784,15 +785,5 @@ public class ApiVerticle extends VerticleBase {
 
   boolean allowAuthRequest(String ip) {
     return rateLimiterForIp(ip).acquirePermission();
-  }
-
-  private static String clientIp(RoutingContext ctx) {
-    String xff = ctx.request().getHeader("X-Forwarded-For");
-    if (xff != null && !xff.isBlank()) {
-      int comma = xff.indexOf(',');
-      return (comma > 0 ? xff.substring(0, comma) : xff).trim();
-    }
-    var addr = ctx.request().remoteAddress();
-    return addr != null ? addr.hostAddress() : "unknown";
   }
 }

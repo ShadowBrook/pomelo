@@ -22,7 +22,7 @@ class MinioObjectPresignerTest {
   private static final String SECRET_KEY = "minioadmin";
 
   @Container
-  static final GenericContainer<?> MINIO = new GenericContainer<>("minio/minio:latest")
+  static final GenericContainer<?> MINIO = new GenericContainer<>("pgsty/silo:RELEASE.2026-08-06T00-00-00Z")
     .withExposedPorts(9000)
     .withEnv("MINIO_ROOT_USER", ACCESS_KEY)
     .withEnv("MINIO_ROOT_PASSWORD", SECRET_KEY)
