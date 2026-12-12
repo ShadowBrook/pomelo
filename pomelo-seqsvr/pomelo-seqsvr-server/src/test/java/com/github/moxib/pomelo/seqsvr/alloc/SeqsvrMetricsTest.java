@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,9 +61,11 @@ class SeqsvrMetricsTest {
     AllocManager alloc = new AllocManager(store,
       new RangeId(0, SeqSvrConstants.DEBUG_MAX_ID_SIZE), myNode, SeqSvrConstants.DEBUG_MAX_ID_SIZE);
     await(alloc.init());
+    SeqAllocVerticle.registerAllocMetrics(alloc, "node-1", new AtomicBoolean(true));
 
-    // registry 为 JVM 级单例，同模块其他测试可能已累计计数，断言增量而非绝对值
-    var counter = PomeloMetrics.registry().get("seqsvr.alloc.fetch.total").tag("node", "node-1").counter();
+    // registry 为 JVM 级单例，同模块其他测试可能已累计计数，断言增量而非绝对值；
+    // 用 counter(...) 确保即使本用例最先执行也能拿到已注册/预注册的 Counter
+    var counter = PomeloMetrics.counter("seqsvr.alloc.fetch.total", "node", "node-1");
     double before = counter.count();
     alloc.fetchNextSequence(100, 0);
     assertEquals(before + 1, counter.count(), "发号一次后计数应 +1");

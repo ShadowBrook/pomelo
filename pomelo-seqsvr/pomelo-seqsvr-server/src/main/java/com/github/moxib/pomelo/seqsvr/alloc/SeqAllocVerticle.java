@@ -187,17 +187,22 @@ public class SeqAllocVerticle extends VerticleBase {
 
   /** 注册时机：allocManager 创建后立即注册（gauge 弱引用对象为 manager，随 verticle 存活） */
   private void registerAllocMetrics(String nodeId) {
-    PomeloMetrics.gauge("seqsvr.alloc.serving", allocManager,
+    registerAllocMetrics(allocManager, nodeId, subscriptionVisibleGauge);
+  }
+
+  static void registerAllocMetrics(
+    AllocManager manager, String nodeId, AtomicBoolean subscriptionVisible) {
+    PomeloMetrics.gauge("seqsvr.alloc.serving", manager,
       m -> m.getState() == AllocState.INITED ? 1 : 0, "node", nodeId);
-    PomeloMetrics.gauge("seqsvr.alloc.lease.last.success.timestamp", allocManager,
+    PomeloMetrics.gauge("seqsvr.alloc.lease.last.success.timestamp", manager,
       AllocManager::getLastLeaseSuccess, "node", nodeId);
-    PomeloMetrics.gauge("seqsvr.alloc.sections.active", allocManager,
+    PomeloMetrics.gauge("seqsvr.alloc.sections.active", manager,
       m -> m.getActiveSections().size(), "node", nodeId);
-    PomeloMetrics.gauge("seqsvr.alloc.sections.pending", allocManager,
+    PomeloMetrics.gauge("seqsvr.alloc.sections.pending", manager,
       m -> m.getPendingSections().size(), "node", nodeId);
-    PomeloMetrics.gauge("seqsvr.alloc.saves.pending", allocManager,
+    PomeloMetrics.gauge("seqsvr.alloc.saves.pending", manager,
       AllocManager::getPendingSavesCount, "node", nodeId);
-    PomeloMetrics.gauge("seqsvr.alloc.subscription.visible", subscriptionVisibleGauge,
+    PomeloMetrics.gauge("seqsvr.alloc.subscription.visible", subscriptionVisible,
       b -> b.get() ? 1 : 0, "node", nodeId);
   }
 
