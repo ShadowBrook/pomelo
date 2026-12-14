@@ -20,7 +20,8 @@
   </modules>
 
   <properties>
-    <jib.architecture>arm64</jib.architecture>
+    <!-- 默认按宿主机架构自动选择（见下方 profiles），也可通过 -Djib.architecture=amd64|arm64 覆盖交叉构建 -->
+    <jib.architecture>amd64</jib.architecture>
     <jib-maven-plugin.version>3.4.4</jib-maven-plugin.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
@@ -267,4 +268,29 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <profile>
+      <id>jib-arch-arm64</id>
+      <activation>
+        <os>
+          <arch>aarch64</arch>
+        </os>
+      </activation>
+      <properties>
+        <jib.architecture>arm64</jib.architecture>
+      </properties>
+    </profile>
+    <profile>
+      <id>jib-arch-amd64</id>
+      <activation>
+        <os>
+          <arch>amd64</arch>
+        </os>
+      </activation>
+      <properties>
+        <jib.architecture>amd64</jib.architecture>
+      </properties>
+    </profile>
+  </profiles>
 </project>
