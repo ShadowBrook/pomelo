@@ -38,7 +38,7 @@ public final class NotifyHandler {
 
   private final Vertx vertx;
   private final AiBotConfig config;
-  private final LlmClient llm;
+  private volatile LlmClient llm;
   // selfId 与分片上行都延迟注入：登录前 selfId 未知，也便于测试替换
   private final LongSupplier selfId;
   private final StreamSession.ChunkSender chunkSender;
@@ -59,6 +59,22 @@ public final class NotifyHandler {
     this.selfId = selfId;
     this.chunkSender = chunkSender;
     this.memory = memory;
+  }
+
+  /** 热更新 LLM 客户端并关闭旧实例 */
+  public void reloadLlm(LlmClient next) {
+    if (next == null) {
+      return;
+    }
+    LlmClient prev = this.llm;
+    this.llm = next;
+    if (prev != null && prev != next) {
+      prev.close();
+    }
+  }
+
+  public LlmClient currentLlm() {
+    return llm;
   }
 
   /** 生产接线：分片经 GatewayClient 上行并解出 StreamPublishResp（测试不走这里） */

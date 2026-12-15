@@ -11,18 +11,23 @@ import com.github.moxib.pomelo.logic.infrastructure.PgMessageRepository;
 import com.github.moxib.pomelo.logic.infrastructure.PgPoolFactory;
 import com.github.moxib.pomelo.logic.infrastructure.RedisCallStateStore;
 import com.github.moxib.pomelo.config.SessionRouteTable;
+import com.github.moxib.pomelo.llm.LlmClient;
 import com.github.moxib.pomelo.llm.LlmClientFactory;
+import com.github.moxib.pomelo.logic.infrastructure.PgSystemConfigRepository;
 import com.github.moxib.pomelo.logic.infrastructure.RedisAiStateStore;
 import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
 import com.github.moxib.pomelo.logic.infrastructure.RedisStreamStateStore;
+import com.github.moxib.pomelo.logic.infrastructure.ReloadableObjectPresigner;
 import com.github.moxib.pomelo.logic.service.*;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.eventbus.Message;
+import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Map;
 import java.util.function.Function;
 
 /**
@@ -56,14 +61,20 @@ public class LogicVerticle extends VerticleBase {
 
   @Override
   public Future<?> start() {
+    var dynamicConfig = new DynamicConfigService(vertx, new PgSystemConfigRepository(PgPoolFactory.get(vertx)));
     return RedisFactory.get(vertx).connect()
+      .compose(v -> dynamicConfig.reloadFromDb()
+        .recover(err -> {
+          LOG.warn("加载动态配置表失败，回退默认配置: {}", err.getMessage());
+          return Future.succeededFuture(Map.of());
+        }))
       .compose(v -> {
         var messageRepo = new PgMessageRepository(vertx);
         var seqClient = new SeqClientService(vertx);
 
         PushRouter pushRouter = new PushRouter(vertx);
 
-        var presigner = new MinioObjectPresigner();
+        var presigner = new ReloadableObjectPresigner(dynamicConfig.buildPresigner());
         var mediaUrlSigner = new MinioMediaUrlSigner(presigner);
         uploadService = new UploadService(presigner);
 
@@ -83,17 +94,16 @@ public class LogicVerticle extends VerticleBase {
         // LLM 流式回复：bot 白名单为空时通道自动关闭（C2C 不下发 stream_id，上行一律拒绝）
         var streamStateStore = new RedisStreamStateStore(RedisFactory.get(vertx));
         streamService = new StreamService(pushRouter, messageRepo, seqClient, snowflake,
-          streamStateStore, StreamConfig.fromConfig());
+          streamStateStore, dynamicConfig.effectiveStreamConfig());
 
-        // 服务端 AI 代答：bot 进程离线时由 logic 自己生成回复（ai.serverFallback）
-        var aiConfig = AiConfig.fromConfig();
-        AiReplyService aiReplyService = null;
-        if (aiConfig.usable()) {
-          aiReplyService = new AiReplyService(vertx, aiConfig,
-            LlmClientFactory.create(vertx, aiConfig.toLlmSettings()),
-            pushRouter, messageRepo, seqClient, streamStateStore,
-            new RedisAiStateStore(RedisFactory.get(vertx)),
-            BotPresence.from(new SessionRouteTable(vertx)));
+        // 服务端 AI 代答：始终构造以支持运行期通过管理端热开启/切换模型
+        var aiConfig = dynamicConfig.effectiveAiConfig();
+        LlmClient initialLlm = aiConfig.usable() ? LlmClientFactory.create(vertx, aiConfig.toLlmSettings()) : null;
+        var aiReplyService = new AiReplyService(vertx, aiConfig, initialLlm,
+          pushRouter, messageRepo, seqClient, streamStateStore,
+          new RedisAiStateStore(RedisFactory.get(vertx)),
+          BotPresence.from(new SessionRouteTable(vertx)));
+        if (aiReplyService.enabled()) {
           LOG.info("服务端 AI 代答已启用（format={}, 日配额={}, bot 离线时接管）",
             aiConfig.format(), aiConfig.dailyQuota());
         }
@@ -108,6 +118,22 @@ public class LogicVerticle extends VerticleBase {
           livekitTokens, livekitRooms, snowflake, messageRepo, seqClient);
 
         var bus = vertx.eventBus();
+        bus.consumer(DynamicConfigService.RELOAD_EVENT_ADDRESS, (Message<JsonObject> msg) -> {
+          String scope = msg.body() != null ? msg.body().getString("scope", "") : "";
+          dynamicConfig.reloadFromDb().onSuccess(ignored -> {
+            if (DynamicConfigService.SCOPE_OSS.equals(scope) || scope.isEmpty()) {
+              presigner.reload(dynamicConfig.buildPresigner());
+              LOG.info("OSS 预签名器已热更新");
+            }
+            if (DynamicConfigService.SCOPE_AI.equals(scope) || scope.isEmpty()) {
+              streamService.reload(dynamicConfig.effectiveStreamConfig());
+              AiConfig nextAi = dynamicConfig.effectiveAiConfig();
+              LlmClient nextLlm = nextAi.usable() ? LlmClientFactory.create(vertx, nextAi.toLlmSettings()) : null;
+              aiReplyService.reload(nextAi, nextLlm);
+              LOG.info("AI 运行时配置已热更新: format={} usable={}", nextAi.format(), aiReplyService.enabled());
+            }
+          }).onFailure(err -> LOG.warn("热重载动态配置失败: {}", err.getMessage()));
+        });
         bus.consumer("logic.c2c",     (Message<Buffer> msg) -> dispatch(msg, c2cService::process));
         bus.consumer("logic.ack",     (Message<Buffer> msg) -> dispatch(msg, ackService::process));
         bus.consumer("logic.auth",    (Message<Buffer> msg) -> dispatch(msg, authService::process));

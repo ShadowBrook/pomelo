@@ -3,6 +3,7 @@ package com.github.moxib.pomelo.logic.service;
 import com.github.moxib.pomelo.config.ConfigHolder;
 
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -16,11 +17,25 @@ public record StreamConfig(Set<Long> botUserIds, int maxChunkBytes, long maxStre
   private static final String CONFIG_PREFIX = "stream.";
 
   public static StreamConfig fromConfig() {
+    return fromConfig(Map.of());
+  }
+
+  /** 基于数据库动态配置覆盖默认 ConfigHolder 构建 StreamConfig */
+  public static StreamConfig fromConfig(Map<String, String> overrides) {
+    String botUserIds = str(overrides, CONFIG_PREFIX + "botUserIds", "");
     return new StreamConfig(
-      parseBotIds(ConfigHolder.getString(CONFIG_PREFIX + "botUserIds", "")),
+      parseBotIds(botUserIds),
       ConfigHolder.getInt(CONFIG_PREFIX + "maxChunkBytes", 64 * 1024),
       ConfigHolder.getLong(CONFIG_PREFIX + "maxStreamBytes", 256L * 1024),
       ConfigHolder.getLong(CONFIG_PREFIX + "expectTtlMs", 600_000L));
+  }
+
+  private static String str(Map<String, String> overrides, String key, String def) {
+    if (overrides != null && overrides.containsKey(key)) {
+      String v = overrides.get(key);
+      return v != null ? v : def;
+    }
+    return ConfigHolder.getString(key, def);
   }
 
   public boolean enabled() {

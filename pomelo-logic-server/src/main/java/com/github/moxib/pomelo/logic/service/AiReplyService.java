@@ -50,8 +50,8 @@ public class AiReplyService {
     "（模型只输出了思考过程，没有给出结论。可以把问题拆小一些，或稍后重试。）";
 
   private final Vertx vertx;
-  private final AiConfig config;
-  private final LlmClient llm;
+  private volatile AiConfig config;
+  private volatile LlmClient llm;
   private final PushRouter pushRouter;
   private final MessageRepository messageRepo;
   private final SeqClientService seqClient;
@@ -75,7 +75,15 @@ public class AiReplyService {
   }
 
   public boolean enabled() {
-    return config.usable();
+    return config.usable() && llm != null;
+  }
+
+  /** 热更新服务端 AI 代答配置与底层 LLM 客户端 */
+  public void reload(AiConfig nextConfig, LlmClient nextLlm) {
+    if (nextConfig != null) {
+      this.config = nextConfig;
+    }
+    this.llm = nextLlm;
   }
 
   /**
@@ -83,7 +91,7 @@ public class AiReplyService {
    * 在线时由 bot 进程处理（它自己会收 C2C_NOTIFY 并上行分片），服务端不得重复回答。
    */
   public Future<Boolean> shouldAnswer(long botId) {
-    if (!config.usable()) {
+    if (!enabled()) {
       return Future.succeededFuture(false);
     }
     return presence.isOnline(botId)

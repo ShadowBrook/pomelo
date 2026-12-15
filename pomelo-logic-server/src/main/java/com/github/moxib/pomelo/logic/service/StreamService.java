@@ -52,7 +52,7 @@ public class StreamService extends ServiceBase {
   private final SeqClientService seqClient;
   private final SnowflakeIdGenerator snowflake;
   private final StreamStateStore stateStore;
-  private final StreamConfig config;
+  private volatile StreamConfig config;
 
   public StreamService(PushRouter pushRouter, MessageRepository messageRepo,
                        SeqClientService seqClient, SnowflakeIdGenerator snowflake,
@@ -63,6 +63,12 @@ public class StreamService extends ServiceBase {
     this.snowflake = snowflake;
     this.stateStore = stateStore;
     this.config = config;
+  }
+
+  public void reload(StreamConfig nextConfig) {
+    if (nextConfig != null) {
+      this.config = nextConfig;
+    }
   }
 
   /**

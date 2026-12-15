@@ -69,6 +69,7 @@ public final class GatewayClient {
   };
   private volatile NetSocket socket;
   private volatile long selfId;
+  private volatile String authToken = "";
   private volatile long lastPongAt;
   private volatile long heartbeatTimer = -1;
   private int reconnectAttempts;
@@ -170,7 +171,25 @@ public final class GatewayClient {
       });
   }
 
+  /** 拉取管理端下发的最新运行时 AI 配置（需先登录换取 token） */
+  public Future<JsonObject> fetchRuntimeAiConfig() {
+    String token = authToken;
+    if (token == null || token.isEmpty()) {
+      return Future.failedFuture(new IllegalStateException("bot 尚未登录"));
+    }
+    return http.getAbs(config.apiBaseUrl() + "/api/ai/runtime-config")
+      .putHeader("Authorization", "Bearer " + token)
+      .send()
+      .map(resp -> {
+        if (resp.statusCode() != 200) {
+          throw new IllegalStateException("拉取 AI 运行时配置失败: HTTP " + resp.statusCode());
+        }
+        return resp.bodyAsJsonObject();
+      });
+  }
+
   private Future<Void> connectAndAuth(String token, long userId) {
+    this.authToken = token;
     selfId = userId;
     return client.connect(config.gatewayPort(), config.gatewayHost())
       .compose(s -> {

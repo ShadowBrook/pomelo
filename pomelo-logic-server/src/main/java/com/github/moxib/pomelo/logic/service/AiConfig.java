@@ -4,6 +4,8 @@ import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.llm.AbstractSseChatClient;
 import com.github.moxib.pomelo.llm.LlmClientFactory;
 
+import java.util.Map;
+
 /**
  * 服务端 AI 代答配置（读 `ai:` 段，与 pomelo-ai 共用同一份配置语义，
  * 环境变量用 POMELO_AI_* 覆盖）。
@@ -30,15 +32,20 @@ public record AiConfig(
   private static final long DEFAULT_INFLIGHT_TTL_MS = 240_000L;
 
   public static AiConfig fromConfig() {
+    return fromConfig(Map.of());
+  }
+
+  /** 基于数据库动态配置覆盖默认 ConfigHolder 构建 AiConfig */
+  public static AiConfig fromConfig(Map<String, String> overrides) {
     return new AiConfig(
-      ConfigHolder.getBoolean("ai.serverFallback", true),
-      ConfigHolder.getString("ai.format", "echo"),
-      ConfigHolder.getString("ai.baseUrl", ""),
-      ConfigHolder.getString("ai.apiKey", ""),
-      ConfigHolder.getString("ai.model", ""),
-      ConfigHolder.getString("ai.systemPrompt", "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"),
-      ConfigHolder.getInt("ai.maxTokens", 8192),
-      ConfigHolder.getString("ai.anthropicVersion", "2023-06-01"),
+      bool(overrides, "ai.serverFallback", true),
+      str(overrides, "ai.format", "echo"),
+      str(overrides, "ai.baseUrl", ""),
+      str(overrides, "ai.apiKey", ""),
+      str(overrides, "ai.model", ""),
+      str(overrides, "ai.systemPrompt", "你是 Pomelo IM 里的 AI 助手，用简体中文简洁回答，输出使用 Markdown。"),
+      integer(overrides, "ai.maxTokens", 8192),
+      str(overrides, "ai.anthropicVersion", "2023-06-01"),
       ConfigHolder.getInt("ai.historyTurns", 6),
       ConfigHolder.getInt("ai.batchIntervalMs", 150),
       // 每用户每日代答次数上限（0=不限）：服务端 key 计费，必须兜底防滥用
@@ -47,6 +54,35 @@ public record AiConfig(
       // 必须长于模型整条流的最长存活时间：锁先于流过期，用户紧接着的提问会与上一条并行生成
       Math.max(ConfigHolder.getLong("ai.inflightTtlMs", DEFAULT_INFLIGHT_TTL_MS),
         AbstractSseChatClient.STREAM_TIMEOUT_MS + 60_000L));
+  }
+
+  private static String str(Map<String, String> overrides, String key, String def) {
+    if (overrides != null && overrides.containsKey(key)) {
+      String v = overrides.get(key);
+      return v != null ? v : def;
+    }
+    return ConfigHolder.getString(key, def);
+  }
+
+  private static int integer(Map<String, String> overrides, String key, int def) {
+    if (overrides != null && overrides.containsKey(key)) {
+      try {
+        return Integer.parseInt(overrides.get(key).trim());
+      } catch (Exception ignored) {
+        return def;
+      }
+    }
+    return ConfigHolder.getInt(key, def);
+  }
+
+  private static boolean bool(Map<String, String> overrides, String key, boolean def) {
+    if (overrides != null && overrides.containsKey(key)) {
+      String v = overrides.get(key);
+      if (v != null && !v.isBlank()) {
+        return Boolean.parseBoolean(v.trim());
+      }
+    }
+    return ConfigHolder.getBoolean(key, def);
   }
 
   /** 代答可用：显式开启，且非 echo 时必须配了 key（echo 无需凭据，用于本地验收） */

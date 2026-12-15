@@ -222,3 +222,11 @@ ALTER TABLE im_message_group ADD COLUMN IF NOT EXISTS ext TEXT;
 ALTER TABLE im_user ADD COLUMN IF NOT EXISTS email VARCHAR(128);
 COMMENT ON COLUMN im_user.email IS '邮箱（找回密码验证码收件地址，可空）';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_user_email ON im_user (email) WHERE email IS NOT NULL AND email <> '';
+
+-- 系统动态配置表（管理端热更新 AI Token 与 OSS 地址等，优先级高于 config.yaml）
+CREATE TABLE IF NOT EXISTS im_system_config (
+    config_key   VARCHAR(128) PRIMARY KEY,
+    config_value TEXT         NOT NULL,
+    updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_by   BIGINT
+);

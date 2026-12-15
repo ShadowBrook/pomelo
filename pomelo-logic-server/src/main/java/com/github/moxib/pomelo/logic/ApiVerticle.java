@@ -9,9 +9,12 @@ import com.github.moxib.pomelo.config.SessionRouteTable;
 import com.github.moxib.pomelo.config.TlsConfig;
 import com.github.moxib.pomelo.logic.infrastructure.MinioObjectPresigner;
 import com.github.moxib.pomelo.logic.infrastructure.PgPoolFactory;
+import com.github.moxib.pomelo.logic.infrastructure.PgSystemConfigRepository;
 import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
+import com.github.moxib.pomelo.logic.infrastructure.ReloadableObjectPresigner;
 import com.github.moxib.pomelo.logic.infrastructure.TokenService;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
+import com.github.moxib.pomelo.logic.service.DynamicConfigService;
 import com.github.moxib.pomelo.logic.service.MailService;
 import com.github.moxib.pomelo.logic.service.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.service.MinioMediaUrlSigner;
@@ -50,6 +53,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -115,6 +119,8 @@ public class ApiVerticle extends VerticleBase {
   private MediaUrlSigner mediaUrlSigner;
   // 找回密码验证码邮件（未配置 SMTP 时相关接口返回 503，不影响其他功能）
   private MailService mailService;
+  private DynamicConfigService dynamicConfig;
+  private ReloadableObjectPresigner reloadablePresigner;
 
   /** 邮箱格式（不追求 RFC 完备，挡住明显非法输入即可） */
   private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
@@ -179,14 +185,33 @@ public class ApiVerticle extends VerticleBase {
     this.port = ConfigHolder.getInt("api.http.port", 8888);
     pgPool = PgPoolFactory.get(vertx);
     routeTable = new SessionRouteTable(vertx);
-    mediaUrlSigner = new MinioMediaUrlSigner(new MinioObjectPresigner());
+    dynamicConfig = new DynamicConfigService(vertx, new PgSystemConfigRepository(pgPool));
+    reloadablePresigner = new ReloadableObjectPresigner(new MinioObjectPresigner());
+    mediaUrlSigner = new MinioMediaUrlSigner(reloadablePresigner);
     jwtParser = new JwtTokenParser(vertx);
     mailService = new MailService(vertx);
     if (!mailService.configured()) {
       LOG.warn("邮件服务未配置（mail.host/mail.from 为空）：找回密码接口将返回 503");
     }
 
-    return RedisFactory.get(vertx).connect()
+    vertx.eventBus().<JsonObject>consumer(DynamicConfigService.RELOAD_EVENT_ADDRESS, msg -> {
+      String scope = msg.body() != null ? msg.body().getString("scope", "") : "";
+      dynamicConfig.reloadFromDb().onSuccess(ignored -> {
+        if (DynamicConfigService.SCOPE_OSS.equals(scope) || scope.isEmpty()) {
+          reloadablePresigner.reload(dynamicConfig.buildPresigner());
+        }
+      });
+    });
+
+    return dynamicConfig.reloadFromDb()
+      .recover(err -> {
+        LOG.warn("ApiVerticle 加载动态配置表失败，回退默认配置: {}", err.getMessage());
+        return Future.succeededFuture(Map.of());
+      })
+      .compose(v -> {
+        reloadablePresigner.reload(dynamicConfig.buildPresigner());
+        return RedisFactory.get(vertx).connect();
+      })
       .compose(v -> {
         Router router = Router.router(vertx);
         router.route().handler(BodyHandler.create().setBodyLimit(MAX_HTTP_BODY_BYTES));
@@ -208,6 +233,13 @@ public class ApiVerticle extends VerticleBase {
         router.get("/api/friends/pending").handler(this::pending);
         // LiveKit webhook 兜底（participant_left/room_finished）：验签在 CallService 侧完成
         router.post("/api/livekit/webhook").handler(this::livekitWebhook);
+        // 管理端动态配置（AI Token 与 OSS 地址，受 admin.userIds 白名单保护）
+        router.get("/api/admin/config").handler(this::adminGetConfig);
+        router.put("/api/admin/config/ai").handler(this::adminUpdateAiConfig);
+        router.put("/api/admin/config/oss").handler(this::adminUpdateOssConfig);
+        router.post("/api/admin/config/oss/test").handler(this::adminTestOssConfig);
+        // 供独立 pomelo-ai 进程同步运行时 AI 配置（仅白名单 bot 账号可访问）
+        router.get("/api/ai/runtime-config").handler(this::aiRuntimeConfig);
 
         // TLS：启用后客户端需使用 https://
         HttpServerOptions serverOptions = new HttpServerOptions();
@@ -273,7 +305,11 @@ public class ApiVerticle extends VerticleBase {
         if (r.rowCount() > 0) {
           String token = TokenService.get(vertx).generate(userId, userName, nickname, "");
           LOG.info("注册成功: userId={} userName={} hasEmail={}", userId, userName, !email.isEmpty());
-          ok(ctx, 201, new JsonObject().put("userId", userId).put("userName", userName).put("token", token));
+          ok(ctx, 201, new JsonObject()
+            .put("userId", userId)
+            .put("userName", userName)
+            .put("isAdmin", DynamicConfigService.isAdmin(id))
+            .put("token", token));
         } else {
           fail(ctx, 409, "用户名已存在");
         }
@@ -313,6 +349,7 @@ public class ApiVerticle extends VerticleBase {
           .put("avatar", mediaUrlSigner.signAvatar(r.getString("avatar")))
           .put("signature", r.getString("signature"))
           .put("email", r.getString("email") == null ? "" : r.getString("email"))
+          .put("isAdmin", DynamicConfigService.isAdmin(id))
           .put("token", token));
       })
       .onFailure(e -> fail(ctx, 500, "登录失败"));
@@ -785,5 +822,60 @@ public class ApiVerticle extends VerticleBase {
 
   boolean allowAuthRequest(String ip) {
     return rateLimiterForIp(ip).acquirePermission();
+  }
+
+  private void adminGetConfig(RoutingContext ctx) {
+    requireAdmin(ctx, adminId -> ok(ctx, 200, dynamicConfig.getAdminView()));
+  }
+
+  private void adminUpdateAiConfig(RoutingContext ctx) {
+    requireAdmin(ctx, adminId -> {
+      dynamicConfig.updateAiConfig(ctx.body().asJsonObject(), adminId)
+        .onSuccess(view -> ok(ctx, 200, view))
+        .onFailure(e -> fail(ctx, e instanceof IllegalArgumentException ? 400 : 500, e.getMessage()));
+    });
+  }
+
+  private void adminUpdateOssConfig(RoutingContext ctx) {
+    requireAdmin(ctx, adminId -> {
+      dynamicConfig.updateOssConfig(ctx.body().asJsonObject(), adminId)
+        .onSuccess(view -> ok(ctx, 200, view))
+        .onFailure(e -> fail(ctx, e instanceof IllegalArgumentException ? 400 : 500, e.getMessage()));
+    });
+  }
+
+  private void adminTestOssConfig(RoutingContext ctx) {
+    requireAdmin(ctx, adminId -> {
+      dynamicConfig.testOssConnection(ctx.body().asJsonObject())
+        .onSuccess(res -> ok(ctx, 200, res))
+        .onFailure(e -> {
+          int status = e instanceof IllegalArgumentException ? 400 : 502;
+          fail(ctx, status, "OSS 连通性测试失败: " + e.getMessage());
+        });
+    });
+  }
+
+  private void aiRuntimeConfig(RoutingContext ctx) {
+    loginUserId(jwtParser, ctx.request().getHeader("Authorization"))
+      .onSuccess(uid -> {
+        if (!dynamicConfig.effectiveStreamConfig().isBot(uid)) {
+          fail(ctx, 403, "仅允许 AI Bot 账号访问");
+          return;
+        }
+        ok(ctx, 200, dynamicConfig.getBotRuntimeView());
+      })
+      .onFailure(e -> fail(ctx, 401, e.getMessage()));
+  }
+
+  private void requireAdmin(RoutingContext ctx, Handler<Long> action) {
+    loginUserId(jwtParser, ctx.request().getHeader("Authorization"))
+      .onSuccess(uid -> {
+        if (!DynamicConfigService.isAdmin(uid)) {
+          fail(ctx, 403, "无管理员权限");
+          return;
+        }
+        action.handle(uid);
+      })
+      .onFailure(e -> fail(ctx, 401, e.getMessage()));
   }
 }
