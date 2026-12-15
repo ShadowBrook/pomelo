@@ -1,10 +1,9 @@
 package com.github.moxib.pomelo.logic.group;
 
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
-import com.github.moxib.pomelo.logic.model.requests.GroupAckRequest;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.proto.group.GroupMgmtProto;
 import io.vertx.core.Future;
 import org.slf4j.Logger;
@@ -12,7 +11,7 @@ import org.slf4j.LoggerFactory;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class GroupAckService extends ServiceBase {
+public class GroupAckService {
 
   private static final Logger LOG = LoggerFactory.getLogger(GroupAckService.class);
 
@@ -24,49 +23,47 @@ public class GroupAckService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || userId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
 
-      GroupAckRequest req = decode(message, GroupAckRequest.class);
-      if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
+      GroupMgmtProto.GroupAckReq req = WireResponder.parseBody(message, GroupMgmtProto.GroupAckReq.parser());
+      long numericGroupId = req.getGroupId();
+      if (numericGroupId <= 0) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "groupId 不能为空"));
       }
-      String groupId = req.groupId();
-      long lastReadSeq = req.lastReadSeq();
+      long lastReadSeq = req.getLastReadSeq();
 
       long numericId = Long.parseLong(userId);
       if (numericId == 0) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "用户不存在"));
       }
 
-      long numericGroupId = Long.parseLong(groupId);
-
-      LOG.debug("群 ACK: userId={} groupId={} lastReadSeq={}", userId, groupId, lastReadSeq);
+      LOG.debug("群 ACK: userId={} groupId={} lastReadSeq={}", userId, numericGroupId, lastReadSeq);
       return groupRepo.findById(numericGroupId).compose(group -> {
         if (group == null) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
             ErrorCode.NOT_FOUND, "群不存在"));
         }
         return groupRepo.isMember(numericGroupId, numericId).compose(isMember -> {
           if (!isMember) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
               ErrorCode.UNAUTHORIZED, "你不是该群成员"));
           }
           return groupRepo.updateLastReadSeq(numericGroupId, numericId, lastReadSeq)
-            .map(v -> buildResponse(message, CMD_GROUP_ACK_RESP_VALUE,
+            .map(v -> WireResponder.reply(message, CMD_GROUP_ACK_RESP_VALUE,
               GroupMgmtProto.GroupAckResp.newBuilder()
                 .setCode(0).setMessage("success").build()));
         });
       });
     } catch (Exception e) {
       LOG.error("群 ACK 处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_ACK_RESP_VALUE,
-        ErrorCode.INTERNAL_ERROR, "处理失败：" + e.getMessage()));
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_ACK_RESP_VALUE,
+        ErrorCode.INTERNAL_ERROR, "群 ACK 处理失败"));
     }
   }
 }

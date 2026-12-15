@@ -1,10 +1,9 @@
 package com.github.moxib.pomelo.logic.media;
 
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
-import com.github.moxib.pomelo.logic.model.requests.UploadRequest;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.upload.UploadProto;
 import io.vertx.core.Future;
@@ -16,7 +15,7 @@ import java.util.Set;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_UPLOAD_RESP_VALUE;
 
-public class UploadService extends ServiceBase {
+public class UploadService {
 
   private static final Logger LOG = LoggerFactory.getLogger(UploadService.class);
 
@@ -47,31 +46,31 @@ public class UploadService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || !userId.matches("\\d{1,20}")) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
+        return Future.succeededFuture(WireResponder.error(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
-      UploadRequest req = decode(message, UploadRequest.class);
-      if (!isMediaType(req.mediaType())) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.BAD_REQUEST, "不支持的 media_type"));
+      UploadProto.UploadReq req = WireResponder.parseBody(message, UploadProto.UploadReq.parser());
+      if (!isMediaType(req.getMediaType())) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.BAD_REQUEST, "不支持的 media_type"));
       }
-      if (req.size() <= 0 || req.size() > maxSizeBytes) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.BAD_REQUEST, "文件大小超限"));
+      if (req.getSize() <= 0 || req.getSize() > maxSizeBytes) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.BAD_REQUEST, "文件大小超限"));
       }
-      String ext = extractExt(req.fileName());
+      String ext = extractExt(req.getFileName());
       if (ext == null || !allowedExtensions.contains(ext)) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_UPLOAD_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_UPLOAD_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "不支持的文件类型：" + (ext != null ? "." + ext : "文件缺少扩展名")));
       }
 
-      String objectKey = buildObjectKey(req.mediaType(), userId, ext);
-      String presignedUrl = presigner.presignPut(objectKey, req.contentType());
+      String objectKey = buildObjectKey(req.getMediaType(), userId, ext);
+      String presignedUrl = presigner.presignPut(objectKey, req.getContentType());
       long expireAt = System.currentTimeMillis() + ConfigHolder.getLong("media.putUrlTtlSeconds", 300) * 1000;
 
       return Future.succeededFuture(buildUploadResp(message, 0, "success", objectKey, presignedUrl, expireAt));
     } catch (Exception e) {
       LOG.error("上传请求处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "上传预签名失败"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_UPLOAD_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "上传预签名失败"));
     }
   }
 
@@ -114,6 +113,6 @@ public class UploadService extends ServiceBase {
     UploadProto.UploadResp respBody = UploadProto.UploadResp.newBuilder()
       .setCode(code).setMessage(msg)
       .setObjectKey(objectKey).setPresignedUrl(presignedUrl).setExpireAt(expireAt).build();
-    return buildResponse(request, CMD_UPLOAD_RESP_VALUE, respBody);
+    return WireResponder.reply(request, CMD_UPLOAD_RESP_VALUE, respBody);
   }
 }

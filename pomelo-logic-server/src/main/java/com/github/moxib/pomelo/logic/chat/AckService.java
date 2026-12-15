@@ -1,12 +1,11 @@
 package com.github.moxib.pomelo.logic.chat;
 
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.model.AckNotifyContext;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
-import com.github.moxib.pomelo.logic.model.requests.AckRequest;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.ack.AckProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
@@ -18,7 +17,7 @@ import java.util.*;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class AckService extends ServiceBase {
+public class AckService {
 
   private static final Logger LOG = LoggerFactory.getLogger(AckService.class);
 
@@ -32,18 +31,18 @@ public class AckService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      AckRequest req = decode(message, AckRequest.class);
-      List<Long> messageIds = req.messageIds();
-      int ackType = req.ackType();
+      AckProto.AckReq req = WireResponder.parseBody(message, AckProto.AckReq.parser());
+      List<Long> messageIds = req.getMessageIdsList();
+      int ackType = req.getAckTypeValue();
 
       if (ackType != CommonProto.AckType.RECEIVED_VALUE && ackType != CommonProto.AckType.SEEN_VALUE) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "无效的 ackType: " + ackType));
+        return Future.succeededFuture(WireResponder.error(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "无效的 ackType: " + ackType));
       }
 
       // 身份只信 gateway 规范化后的 varHeader
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || userId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_ACK_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
+        return Future.succeededFuture(WireResponder.error(message, CMD_ACK_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
       long ackerId = Long.parseLong(userId);
 
@@ -56,11 +55,11 @@ public class AckService extends ServiceBase {
             publishAckNotify(ctx);
           }
           AckProto.AckResp respBody = AckProto.AckResp.newBuilder().setAckTypeValue(ackType).build();
-          return buildResponse(message, CMD_ACK_RESP_VALUE, respBody);
+          return WireResponder.reply(message, CMD_ACK_RESP_VALUE, respBody);
         });
     } catch (Exception e) {
       LOG.error("ACK 处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "ACK 请求格式错误"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_ACK_RESP_VALUE, ErrorCode.BAD_REQUEST, "ACK 请求格式错误"));
     }
   }
 

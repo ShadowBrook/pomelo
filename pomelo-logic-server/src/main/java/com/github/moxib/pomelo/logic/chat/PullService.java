@@ -1,13 +1,12 @@
 package com.github.moxib.pomelo.logic.chat;
 
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
 import com.github.moxib.pomelo.logic.model.UserIdInfo;
-import com.github.moxib.pomelo.logic.model.requests.PullRequest;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.pull.PullProto;
@@ -25,7 +24,7 @@ import java.util.Set;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class PullService extends ServiceBase {
+public class PullService {
 
   private static final Logger LOG = LoggerFactory.getLogger(PullService.class);
 
@@ -44,18 +43,16 @@ public class PullService extends ServiceBase {
   public Future<ImMessage> process(ImMessage message) {
     PomeloMetrics.counter("im.pull.request.total").increment();
     try {
-      PullRequest req = decode(message, PullRequest.class);
+      PullProto.PullReq req = WireResponder.parseBody(message, PullProto.PullReq.parser());
       // 身份只信 gateway 规范化后的 varHeader；body 中的 userId 一律忽略（防伪造拉取他人信箱）
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       String headerPeerId = message.getVarHeaders() != null ? message.getVarHeaders().get("peerId") : null;
-      String peerId = req.peerId() != null && !req.peerId().isEmpty() && !"0".equals(req.peerId())
-        ? req.peerId()
-        : (headerPeerId != null && !headerPeerId.isEmpty() && !"0".equals(headerPeerId) ? headerPeerId : null);
-      long cursor = req.seq();
-      int limit = resolvePullLimit(req.limit(), defaultPullLimit, maxPullLimit);
+      String peerId = headerPeerId != null && !headerPeerId.isEmpty() && !"0".equals(headerPeerId) ? headerPeerId : null;
+      long cursor = req.getSeq();
+      int limit = WireResponder.resolvePullLimit(req.getLimit(), defaultPullLimit, maxPullLimit);
 
       if (userId == null || userId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_PULL_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
+        return Future.succeededFuture(WireResponder.error(message, CMD_PULL_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
 
       final boolean isHistoryPull = peerId != null;
@@ -65,9 +62,9 @@ public class PullService extends ServiceBase {
 
       if (isHistoryPull) {
         LOG.info("拉取会话历史: userId={}({}) peerId={}({}) beforeTime={} beforeId={} limit={}",
-          userId, resolvedUserId, peerId, resolvedPeerId, cursor, req.beforeId(), limit);
+          userId, resolvedUserId, peerId, resolvedPeerId, cursor, req.getBeforeId(), limit);
         String conversationId = MessageRecord.buildConversationId(resolvedUserId, resolvedPeerId);
-        return messageRepo.pullConversation(conversationId, cursor, req.beforeId(), limit)
+        return messageRepo.pullConversation(conversationId, cursor, req.getBeforeId(), limit)
             .compose(records -> sendPullResp(message, records, limit));
       } else {
         LOG.info("拉取离线消息: userId={}({}) sinceSeq={} limit={}",
@@ -77,7 +74,7 @@ public class PullService extends ServiceBase {
       }
     } catch (Exception e) {
       LOG.error("处理拉取请求失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_PULL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "拉取消息失败，请稍后重试"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_PULL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "拉取消息失败，请稍后重试"));
     }
   }
 
@@ -129,6 +126,6 @@ public class PullService extends ServiceBase {
         resp.addMessages(mc);
       }
     }
-    return buildResponse(request, CMD_PULL_RESP_VALUE, resp.build());
+    return WireResponder.reply(request, CMD_PULL_RESP_VALUE, resp.build());
   }
 }

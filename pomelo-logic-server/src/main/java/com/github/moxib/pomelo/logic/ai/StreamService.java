@@ -2,14 +2,13 @@ package com.github.moxib.pomelo.logic.ai;
 
 import com.github.moxib.pomelo.logic.chat.C2CService;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
 import com.github.moxib.pomelo.logic.model.StreamExpectation;
-import com.github.moxib.pomelo.logic.model.requests.StreamPublishRequest;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.stream.StreamProto;
@@ -41,7 +40,7 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_
  * 过的预期流（绑定 bot 与目标用户，TTL 内有效；finish 落库后清理，过期未
  * finish 即整条流作废不落库）。
  */
-public class StreamService extends ServiceBase {
+public class StreamService {
 
   private static final Logger LOG = LoggerFactory.getLogger(StreamService.class);
 
@@ -105,113 +104,113 @@ public class StreamService extends ServiceBase {
 
   private Future<ImMessage> processInternal(ImMessage message, AtomicReference<String> type) {
     try {
-      StreamPublishRequest req = decode(message, StreamPublishRequest.class);
+      StreamProto.StreamChunk req = WireResponder.parseBody(message, StreamProto.StreamPublishReq.parser()).getChunk();
       long botId = resolveBotId(message);
-      type.set(req.finish() ? "finish" : "delta");
+      type.set(req.getFinish() ? "finish" : "delta");
 
       if (botId == 0) {
         return Future.succeededFuture(
-          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "缺少会话身份"));
+          WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "缺少会话身份"));
       }
       if (!config.isBot(botId)) {
         return Future.succeededFuture(
-          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "仅 bot 账号可发布流式分片"));
+          WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "仅 bot 账号可发布流式分片"));
       }
-      if (req.streamId() <= 0 || req.recipientId() <= 0) {
+      if (req.getStreamId() <= 0 || req.getRecipientId() <= 0) {
         return Future.succeededFuture(
-          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "streamId 和 recipientId 必须为正"));
+          WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "streamId 和 recipientId 必须为正"));
       }
-      if (req.finish()) {
-        if (utf8Len(req.fullText()) == 0) {
+      if (req.getFinish()) {
+        if (utf8Len(req.getFullText()) == 0) {
           // 纯思考流（reasoning 中 length 用尽/出错）没有正文可落：拒绝收尾，
           // 登记留给 TTL 清理；客户端气泡保留已出思考并按超时标注中断
           return Future.succeededFuture(
-            buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 为空，拒绝落空消息"));
+            WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 为空，拒绝落空消息"));
         }
-        if (utf8Len(req.fullText()) > config.maxStreamBytes()) {
+        if (utf8Len(req.getFullText()) > config.maxStreamBytes()) {
           return Future.succeededFuture(
-            buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 超过流内容上限"));
+            WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "full_text 超过流内容上限"));
         }
-      } else if (utf8Len(req.delta()) > config.maxChunkBytes()) {
+      } else if (utf8Len(req.getDelta()) > config.maxChunkBytes()) {
         return Future.succeededFuture(
-          buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "单分片超过大小上限"));
+          WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "单分片超过大小上限"));
       }
 
-      return stateStore.get(req.streamId())
+      return stateStore.get(req.getStreamId())
         .compose(expectation -> {
           if (expectation == null) {
             return Future.succeededFuture(
-              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+              WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
           }
           if (expectation.botId() != botId) {
             return Future.succeededFuture(
-              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "流归属与上行账号不符"));
+              WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.UNAUTHORIZED, "流归属与上行账号不符"));
           }
-          if (expectation.recipientId() != req.recipientId()) {
+          if (expectation.recipientId() != req.getRecipientId()) {
             return Future.succeededFuture(
-              buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "目标用户与流登记不符"));
+              WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "目标用户与流登记不符"));
           }
-          return stateStore.tryClaim(req.streamId(), StreamStateStore.OWNER_BOT)
+          return stateStore.tryClaim(req.getStreamId(), StreamStateStore.OWNER_BOT)
             .compose(claim -> {
               if (claim == StreamStateStore.ClaimResult.NOT_FOUND) {
                 return Future.succeededFuture(
-                  buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+                  WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
               }
               if (claim == StreamStateStore.ClaimResult.CONFLICT) {
                 // 返回 NOT_FOUND 使 bot StreamSession 立即终止本条流而不再重试
-                LOG.info("流已由服务端代答接管，拒绝 bot 重复上行: streamId={} botId={}", req.streamId(), botId);
+                LOG.info("流已由服务端代答接管，拒绝 bot 重复上行: streamId={} botId={}", req.getStreamId(), botId);
                 return Future.succeededFuture(
-                  buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流已由服务端代答接管"));
+                  WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流已由服务端代答接管"));
               }
-              return req.finish()
+              return req.getFinish()
                 ? finishStream(message, req, botId, type)
                 : pushDelta(message, req, botId, type);
             });
         })
         .otherwise(e -> {
-          LOG.error("流式分片处理失败: streamId={} botId={}", req.streamId(), botId, e);
-          return buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "流式分片处理失败");
+          LOG.error("流式分片处理失败: streamId={} botId={}", req.getStreamId(), botId, e);
+          return WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "流式分片处理失败");
         });
     } catch (Exception e) {
       LOG.error("StreamPublishReq 解码失败", e);
       type.set("unknown");
       return Future.succeededFuture(
-        buildErrorResp(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "分片格式错误"));
+        WireResponder.error(message, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.BAD_REQUEST, "分片格式错误"));
     }
   }
 
   /** delta 分片：累计字数校验后按服务端身份重建转推（body 字段不可信，不回显 ext） */
-  private Future<ImMessage> pushDelta(ImMessage request, StreamPublishRequest req,
+  private Future<ImMessage> pushDelta(ImMessage request, StreamProto.StreamChunk req,
                                       long botId, AtomicReference<String> type) {
-    return stateStore.addBytes(req.streamId(), utf8Len(req.delta()), config.expectTtlMs())
+    return stateStore.addBytes(req.getStreamId(), utf8Len(req.getDelta()), config.expectTtlMs())
       .compose(total -> {
         if (total < 0) {
           return Future.succeededFuture(
-            buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
+            WireResponder.error(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.NOT_FOUND, "流不存在或已过期"));
         }
         if (total > config.maxStreamBytes()) {
           // 累计超限：整条流作废（登记清理，后续 finish 一并拒绝），防止异常 bot 无限推流
           type.set("oversize");
-          return stateStore.clear(req.streamId())
+          return stateStore.clear(req.getStreamId())
             .otherwise(v -> null)
-            .map(v -> buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE,
+            .map(v -> WireResponder.error(request, CMD_STREAM_PUBLISH_RESP_VALUE,
               ErrorCode.BAD_REQUEST, "流累计内容超限，整条流已作废"));
         }
         byte[] body = StreamProto.StreamChunk.newBuilder()
-          .setStreamId(req.streamId())
+          .setStreamId(req.getStreamId())
           .setSenderId(botId)
-          .setRecipientId(req.recipientId())
-          .setSeqNo(req.seqNo())
-          .setDelta(req.delta())
-          .setKindValue(req.kind())
-          .setMsgType(req.msgType())
+          .setRecipientId(req.getRecipientId())
+          .setSeqNo(req.getSeqNo())
+          .setDelta(req.getDelta())
+          .setKindValue(req.getKindValue())
+          .setMsgType(req.getMsgType())
           .setCreatedAt(System.currentTimeMillis())
           .build()
           .toByteArray();
-        pushRouter.push(new PushEnvelope(String.valueOf(req.recipientId()), CMD_STREAM_NOTIFY_VALUE, body));
+        pushRouter.push(new PushEnvelope(String.valueOf(req.getRecipientId()), CMD_STREAM_NOTIFY_VALUE, body));
         LOG.debug("StreamNotify pushed: streamId={} seqNo={} recipientId={}",
-          req.streamId(), req.seqNo(), req.recipientId());
-        return Future.succeededFuture(buildResp(request, 0, "accepted", req.streamId(), null));
+          req.getStreamId(), req.getSeqNo(), req.getRecipientId());
+        return Future.succeededFuture(buildResp(request, 0, "accepted", req.getStreamId(), null));
       });
   }
 
@@ -220,49 +219,49 @@ public class StreamService extends ServiceBase {
    * 登记在落库成功后才清理——seq 取号或落库失败时 bot 可携带同一 stream_id 重试
    * finish（saveIdempotent 按主键幂等，重试命中后查回原消息回填 seq）。
    */
-  private Future<ImMessage> finishStream(ImMessage request, StreamPublishRequest req,
+  private Future<ImMessage> finishStream(ImMessage request, StreamProto.StreamChunk req,
                                          long botId, AtomicReference<String> type) {
     long now = System.currentTimeMillis();
-    int msgType = ALLOWED_MSG_TYPES.contains(req.msgType()) ? req.msgType() : MSG_TYPE_TEXT_VALUE;
-    return seqClient.fetchNextSequence(req.recipientId())
+    int msgType = ALLOWED_MSG_TYPES.contains(req.getMsgType()) ? req.getMsgType() : MSG_TYPE_TEXT_VALUE;
+    return seqClient.fetchNextSequence(req.getRecipientId())
       .compose(seq -> {
         MessageRecord record = MessageRecord.builder()
-          .id(req.streamId())
+          .id(req.getStreamId())
           .senderId(botId)
-          .recipientId(req.recipientId())
-          .conversationId(MessageRecord.buildConversationId(botId, req.recipientId()))
+          .recipientId(req.getRecipientId())
+          .conversationId(MessageRecord.buildConversationId(botId, req.getRecipientId()))
           .msgType(msgType)
-          .content(req.fullText())
+          .content(req.getFullText())
           .seq(seq)
           .status(0)
           .createdAt(now)
           // 幂等键取 stream_id：finish 重试（如同 C2C 客户端重试）查回同一条消息
-          .clientMsgId(req.streamId())
+          .clientMsgId(req.getStreamId())
           .build();
         return messageRepo.saveIdempotent(record)
           .compose(inserted -> {
             if (inserted) {
               LOG.info("流式收尾落库: streamId={} recipientId={} seq={} bytes={}",
-                req.streamId(), req.recipientId(), seq, utf8Len(req.fullText()));
-              return stateStore.clear(req.streamId()).otherwise(v -> null)
-                .map(v -> buildResp(request, 0, "success", req.streamId(), seq));
+                req.getStreamId(), req.getRecipientId(), seq, utf8Len(req.getFullText()));
+              return stateStore.clear(req.getStreamId()).otherwise(v -> null)
+                .map(v -> buildResp(request, 0, "success", req.getStreamId(), seq));
             }
             // finish 重试命中幂等：查回原消息返回原始 seq
-            return messageRepo.findBySenderAndClientMsgId(botId, req.streamId())
-              .compose(existing -> stateStore.clear(req.streamId()).otherwise(v -> null)
+            return messageRepo.findBySenderAndClientMsgId(botId, req.getStreamId())
+              .compose(existing -> stateStore.clear(req.getStreamId()).otherwise(v -> null)
                 .map(v -> {
                   if (existing == null) {
-                    LOG.warn("流式收尾幂等跳过但查回失败: streamId={}", req.streamId());
-                    return buildResp(request, 0, "success", req.streamId(), null);
+                    LOG.warn("流式收尾幂等跳过但查回失败: streamId={}", req.getStreamId());
+                    return buildResp(request, 0, "success", req.getStreamId(), null);
                   }
-                  return buildResp(request, 0, "success", req.streamId(), existing.getSeq());
+                  return buildResp(request, 0, "success", req.getStreamId(), existing.getSeq());
                 }));
           });
       })
       .otherwise(e -> {
-        LOG.error("流式收尾失败（登记保留，可重试 finish）: streamId={}", req.streamId(), e);
+        LOG.error("流式收尾失败（登记保留，可重试 finish）: streamId={}", req.getStreamId(), e);
         type.set("finish_fail");
-        return buildErrorResp(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR,
+        return WireResponder.error(request, CMD_STREAM_PUBLISH_RESP_VALUE, ErrorCode.INTERNAL_ERROR,
           "收尾落库失败，可重试 finish");
       });
   }
@@ -276,12 +275,12 @@ public class StreamService extends ServiceBase {
     if (seq != null) {
       builder.setSeq(seq);
     }
-    return buildResponse(request, CMD_STREAM_PUBLISH_RESP_VALUE, builder.build());
+    return WireResponder.reply(request, CMD_STREAM_PUBLISH_RESP_VALUE, builder.build());
   }
 
   /** 发送者身份只取网关覆写的会话头（bot 上行时即 bot 的登录身份） */
   private long resolveBotId(ImMessage message) {
-    String header = getUserIdFromHeaders(message);
+    String header = WireResponder.userId(message);
     if (header == null || header.isEmpty()) {
       return 0;
     }

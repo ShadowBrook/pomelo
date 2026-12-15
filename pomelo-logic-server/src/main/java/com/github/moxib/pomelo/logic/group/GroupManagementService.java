@@ -3,23 +3,13 @@ package com.github.moxib.pomelo.logic.group;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.media.ObjectKeys;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
 import com.github.moxib.pomelo.logic.model.GroupInfo;
 import com.github.moxib.pomelo.logic.model.GroupMemberRecord;
-import com.github.moxib.pomelo.logic.model.requests.CreateGroupRequest;
-import com.github.moxib.pomelo.logic.model.requests.DissolveGroupRequest;
-import com.github.moxib.pomelo.logic.model.requests.GetGroupInfoRequest;
-import com.github.moxib.pomelo.logic.model.requests.GetGroupMembersRequest;
-import com.github.moxib.pomelo.logic.model.requests.GroupMsgReadRequest;
-import com.github.moxib.pomelo.logic.model.requests.GroupReadStateRequest;
-import com.github.moxib.pomelo.logic.model.requests.InviteToGroupRequest;
-import com.github.moxib.pomelo.logic.model.requests.KickMemberRequest;
-import com.github.moxib.pomelo.logic.model.requests.TransferGroupRequest;
-import com.github.moxib.pomelo.logic.model.requests.UpdateGroupRequest;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.group.GroupMgmtProto;
 import io.vertx.core.Future;
@@ -32,7 +22,7 @@ import java.util.function.Function;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class GroupManagementService extends ServiceBase {
+public class GroupManagementService {
 
   private static final Logger LOG = LoggerFactory.getLogger(GroupManagementService.class);
 
@@ -92,46 +82,46 @@ public class GroupManagementService extends ServiceBase {
       if (handler != null) {
         return handler.apply(message);
       }
-      return Future.succeededFuture(buildErrorResp(message, CMD_ERROR_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_ERROR_VALUE,
         ErrorCode.UNKNOWN_CMD, "不支持的群管理操作"));
     } catch (IllegalArgumentException e) {
       LOG.warn("群管理请求参数无效 cmd=0x{}: {}", Integer.toHexString(cmd), e.getMessage());
-      return Future.succeededFuture(buildErrorResp(message, CMD_ERROR_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_ERROR_VALUE,
         ErrorCode.BAD_REQUEST, "请求参数无效"));
     } catch (Exception e) {
       LOG.error("群管理操作失败 cmd=0x{}", Integer.toHexString(cmd), e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_ERROR_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_ERROR_VALUE,
         ErrorCode.INTERNAL_ERROR, "处理失败，请稍后重试"));
     }
   }
 
   private Future<ImMessage> handleCreateGroup(ImMessage message) {
-    String userId = getUserIdFromHeaders(message);
+    String userId = WireResponder.userId(message);
     if (userId == null || userId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_CREATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_CREATE_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
 
-    CreateGroupRequest req = decode(message, CreateGroupRequest.class);
-    if (req == null || req.name() == null || req.name().trim().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_CREATE_RESP_VALUE,
+    GroupMgmtProto.CreateGroupReq req = WireResponder.parseBody(message, GroupMgmtProto.CreateGroupReq.parser());
+    String trimmedName = req.getName().trim();
+    if (trimmedName.isEmpty()) {
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_CREATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群名不能为空"));
     }
-    String trimmedName = req.name().trim();
     if (trimmedName.length() > MAX_GROUP_NAME_LEN) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_CREATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_CREATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群名过长（上限 " + MAX_GROUP_NAME_LEN + " 字）"));
     }
-    String avatar = req.avatar() != null ? req.avatar().trim() : "";
+    String avatar = req.getAvatar().trim();
     if (!avatar.isEmpty() && (!ObjectKeys.isWellFormed(avatar) || !userId.equals(ObjectKeys.ownerOf(avatar)))) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_CREATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_CREATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群头像对象 key 非法或无权使用"));
     }
 
     long id = snowflake.nextId();
     long ownerNumericId = parsePositiveId(userId);
     if (ownerNumericId == 0) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_CREATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_CREATE_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "用户不存在"));
     }
 
@@ -150,61 +140,54 @@ public class GroupManagementService extends ServiceBase {
         GroupMgmtProto.CreateGroupResp respBody = GroupMgmtProto.CreateGroupResp.newBuilder()
           .setCode(0).setMessage("success").setGroup(toProtoGroupInfo(group)).build();
         LOG.info("群创建成功: id={} name={} owner={}", id, trimmedName, userId);
-        return buildResponse(message, CMD_GROUP_CREATE_RESP_VALUE, respBody);
+        return WireResponder.reply(message, CMD_GROUP_CREATE_RESP_VALUE, respBody);
       });
   }
 
   private Future<ImMessage> handleInviteToGroup(ImMessage message) {
-    String operatorId = getUserIdFromHeaders(message);
+    String operatorId = WireResponder.userId(message);
     if (operatorId == null || operatorId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
 
-    InviteToGroupRequest req = decode(message, InviteToGroupRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()
-      || req.userId() == null || req.userId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 和 userId 不能为空"));
-    }
-    String groupId = req.groupId();
-    String inviteeId = req.userId();
+    GroupMgmtProto.InviteToGroupReq req = WireResponder.parseBody(message, GroupMgmtProto.InviteToGroupReq.parser());
+    long numericGroupId = req.getGroupId();
+    long inviteeNumericId = req.getUserId();
 
     long operatorNumericId = parsePositiveId(operatorId);
-    long inviteeNumericId = parsePositiveId(inviteeId);
     if (inviteeNumericId == 0) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
         ErrorCode.NOT_FOUND, "用户不存在"));
     }
 
-    long numericGroupId = parsePositiveId(groupId);
     return groupRepo.findById(numericGroupId).compose(group -> {
       if (group == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
           ErrorCode.NOT_FOUND, "群不存在"));
       }
       return groupRepo.findMembers(numericGroupId).compose(members -> {
         GroupMemberRecord operator = findMember(members, operatorNumericId);
         if (operator == null || operator.getRole() < ROLE_ADMIN) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
             ErrorCode.UNAUTHORIZED, "仅群主/管理员可以邀请成员"));
         }
         if (findMember(members, inviteeNumericId) != null) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
             ErrorCode.CONFLICT, "用户已在群中"));
         }
         if (members.size() >= group.getMaxMembers()) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
             ErrorCode.CONFLICT, "群成员已满"));
         }
         return groupRepo.userExists(inviteeNumericId).compose(exists -> {
           if (!exists) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
               ErrorCode.NOT_FOUND, "用户不存在"));
           }
           return groupRepo.isFriend(operatorNumericId, inviteeNumericId).compose(isFriend -> {
             if (!isFriend) {
-              return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+              return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
                 ErrorCode.UNAUTHORIZED, "只能邀请好友入群"));
             }
             long now = System.currentTimeMillis();
@@ -212,7 +195,7 @@ public class GroupManagementService extends ServiceBase {
                 inviteeNumericId, ROLE_MEMBER, now)
               .map(added -> {
                 if (!added) {
-                  return buildErrorResp(message, CMD_GROUP_INVITE_RESP_VALUE,
+                  return WireResponder.error(message, CMD_GROUP_INVITE_RESP_VALUE,
                     ErrorCode.CONFLICT, "群成员已满或用户已在群中");
                 }
                 invalidateMemberCache(numericGroupId, inviteeNumericId);
@@ -220,8 +203,8 @@ public class GroupManagementService extends ServiceBase {
                   GroupMgmtProto.GroupMemberChangeNotify.ChangeType.INVITED);
                 GroupMgmtProto.InviteToGroupResp respBody = GroupMgmtProto.InviteToGroupResp.newBuilder()
                   .setCode(0).setMessage("success").build();
-                LOG.info("成员已邀请: groupId={} invitee={}", groupId, inviteeId);
-                return buildResponse(message, CMD_GROUP_INVITE_RESP_VALUE, respBody);
+                LOG.info("成员已邀请: groupId={} invitee={}", numericGroupId, inviteeNumericId);
+                return WireResponder.reply(message, CMD_GROUP_INVITE_RESP_VALUE, respBody);
               });
           });
         });
@@ -241,36 +224,31 @@ public class GroupManagementService extends ServiceBase {
    * 成功后向全体成员推送 OWNER_TRANSFERRED（user_id=新群主，operator_id=原群主）。
    */
   private Future<ImMessage> handleTransferGroup(ImMessage message) {
-    String operatorId = getUserIdFromHeaders(message);
+    String operatorId = WireResponder.userId(message);
     if (operatorId == null || operatorId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
-    TransferGroupRequest req = decode(message, TransferGroupRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()
-      || req.targetUserId() == null || req.targetUserId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 和 targetUserId 不能为空"));
-    }
+    GroupMgmtProto.TransferGroupReq req = WireResponder.parseBody(message, GroupMgmtProto.TransferGroupReq.parser());
     long operatorNumericId = Long.parseLong(operatorId);
-    long groupId = Long.parseLong(req.groupId());
-    long targetNumericId = Long.parseLong(req.targetUserId());
+    long groupId = req.getGroupId();
+    long targetNumericId = req.getTargetUserId();
     if (targetNumericId == operatorNumericId) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "不能转让给自己"));
     }
     return groupRepo.findById(groupId).compose(group -> {
       if (group == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
           ErrorCode.NOT_FOUND, "群不存在"));
       }
       if (group.getOwnerId() != operatorNumericId) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "仅群主可以转让群主"));
       }
       return groupRepo.isMember(groupId, targetNumericId).compose(isMember -> {
         if (!isMember) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
             ErrorCode.BAD_REQUEST, "目标用户不是该群成员"));
         }
         return groupRepo.transferOwnership(groupId, operatorNumericId, targetNumericId)
@@ -280,14 +258,14 @@ public class GroupManagementService extends ServiceBase {
           .map(ok -> {
             pushMemberChangeNotify(groupId, targetNumericId, operatorNumericId,
               GroupMgmtProto.GroupMemberChangeNotify.ChangeType.OWNER_TRANSFERRED);
-            LOG.info("群主已转让: groupId={} from={} to={}", groupId, operatorId, req.targetUserId());
-            return buildResponse(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+            LOG.info("群主已转让: groupId={} from={} to={}", groupId, operatorId, targetNumericId);
+            return WireResponder.reply(message, CMD_GROUP_TRANSFER_RESP_VALUE,
               GroupMgmtProto.TransferGroupResp.newBuilder().setCode(0).setMessage("success").build());
           });
       });
     }).recover(e -> {
       LOG.warn("群主转让失败 groupId={}: {}", groupId, e.getMessage());
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_TRANSFER_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_TRANSFER_RESP_VALUE,
         ErrorCode.CONFLICT, "转让失败，请确认群状态后重试"));
     });
   }
@@ -298,25 +276,21 @@ public class GroupManagementService extends ServiceBase {
    * 历史消息保留。
    */
   private Future<ImMessage> handleDissolveGroup(ImMessage message) {
-    String operatorId = getUserIdFromHeaders(message);
+    String operatorId = WireResponder.userId(message);
     if (operatorId == null || operatorId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
-    DissolveGroupRequest req = decode(message, DissolveGroupRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 不能为空"));
-    }
+    GroupMgmtProto.DissolveGroupReq req = WireResponder.parseBody(message, GroupMgmtProto.DissolveGroupReq.parser());
     long operatorNumericId = Long.parseLong(operatorId);
-    long groupId = Long.parseLong(req.groupId());
+    long groupId = req.getGroupId();
     return groupRepo.findById(groupId).compose(group -> {
       if (group == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
           ErrorCode.NOT_FOUND, "群不存在"));
       }
       if (group.getOwnerId() != operatorNumericId) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "仅群主可以解散群聊"));
       }
       // 先取解散前的成员列表，删除成功后再推送（删除后 findMembers 恒为空）
@@ -329,12 +303,12 @@ public class GroupManagementService extends ServiceBase {
           pushMemberChangeNotify(groupId, operatorNumericId, operatorNumericId,
             GroupMgmtProto.GroupMemberChangeNotify.ChangeType.DISSOLVED, members);
           LOG.info("群聊已解散: groupId={} owner={} members={}", groupId, operatorId, members.size());
-          return Future.succeededFuture(buildResponse(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.reply(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
             GroupMgmtProto.DissolveGroupResp.newBuilder().setCode(0).setMessage("success").build()));
         }));
     }).recover(e -> {
       LOG.warn("解散群聊失败 groupId={}: {}", groupId, e.getMessage());
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_DISSOLVE_RESP_VALUE,
         ErrorCode.CONFLICT, "解散失败，请稍后重试"));
     });
   }
@@ -345,55 +319,45 @@ public class GroupManagementService extends ServiceBase {
    * 实现「一端改名、多端回显」。
    */
   private Future<ImMessage> handleUpdateGroup(ImMessage message) {
-    String operatorId = getUserIdFromHeaders(message);
+    String operatorId = WireResponder.userId(message);
     if (operatorId == null || operatorId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
-    UpdateGroupRequest req = decode(message, UpdateGroupRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 不能为空"));
-    }
-    String name = req.name() == null ? null : req.name().trim();
-    String description = req.description() == null ? null : req.description().trim();
+    GroupMgmtProto.UpdateGroupReq req = WireResponder.parseBody(message, GroupMgmtProto.UpdateGroupReq.parser());
+    String name = req.hasName() ? req.getName().trim() : null;
+    String description = req.hasDescription() ? req.getDescription().trim() : null;
     if (name == null && description == null) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "name 和 description 至少要提供一个"));
     }
     if (name != null && name.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群名不能为空"));
     }
     if (name != null && name.length() > MAX_GROUP_NAME_LEN) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群名过长（上限 " + MAX_GROUP_NAME_LEN + " 字）"));
     }
     if (description != null && description.length() > MAX_GROUP_DESC_LEN) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "群公告过长（上限 " + MAX_GROUP_DESC_LEN + " 字）"));
     }
     long operatorNumericId = Long.parseLong(operatorId);
-    long groupId;
-    try {
-      groupId = Long.parseLong(req.groupId());
-    } catch (NumberFormatException e) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "无效的 groupId"));
-    }
+    long groupId = req.getGroupId();
     return groupRepo.findMembers(groupId).compose(members -> {
       GroupMemberRecord operator = findMember(members, operatorNumericId);
       if (operator == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "你不是该群成员，无权修改"));
       }
       if (operator.getRole() < ROLE_ADMIN) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "仅群主/管理员可以修改群信息"));
       }
       return groupRepo.updateGroupInfo(groupId, name, description).map(rows -> {
         if (rows <= 0) {
-          return buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+          return WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
             ErrorCode.NOT_FOUND, "群不存在");
         }
         invalidateGroupCache(groupId);
@@ -401,12 +365,12 @@ public class GroupManagementService extends ServiceBase {
           GroupMgmtProto.GroupMemberChangeNotify.ChangeType.INFO_UPDATED, members, name, description);
         LOG.info("群信息已修改: groupId={} name={} descChanged={} operator={}",
           groupId, name, description != null, operatorId);
-        return buildResponse(message, CMD_GROUP_UPDATE_RESP_VALUE,
+        return WireResponder.reply(message, CMD_GROUP_UPDATE_RESP_VALUE,
           GroupMgmtProto.UpdateGroupResp.newBuilder().setCode(0).setMessage("success").build());
       });
     }).recover(e -> {
       LOG.warn("修改群信息失败 groupId={}: {}", groupId, e.getMessage());
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_UPDATE_RESP_VALUE,
         ErrorCode.CONFLICT, "修改失败，请稍后重试"));
     });
   }
@@ -450,44 +414,38 @@ public class GroupManagementService extends ServiceBase {
    * 被移除者也会收到 KICKED 推送，客户端据此退群。
    */
   private Future<ImMessage> handleKickMember(ImMessage message) {
-    String operatorId = getUserIdFromHeaders(message);
+    String operatorId = WireResponder.userId(message);
     if (operatorId == null || operatorId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
 
-    KickMemberRequest req = decode(message, KickMemberRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()
-      || req.userId() == null || req.userId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 和 userId 不能为空"));
-    }
-
-    long numericGroupId = parsePositiveId(req.groupId());
-    long targetNumericId = parsePositiveId(req.userId());
+    GroupMgmtProto.KickMemberReq req = WireResponder.parseBody(message, GroupMgmtProto.KickMemberReq.parser());
+    long numericGroupId = req.getGroupId();
+    long targetNumericId = req.getUserId();
     long operatorNumericId = parsePositiveId(operatorId);
     if (targetNumericId == operatorNumericId) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "不能移除自己"));
     }
 
     return groupRepo.findMembers(numericGroupId).compose(members -> {
       GroupMemberRecord operator = findMember(members, operatorNumericId);
       if (operator == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "你不是该群成员，无权移除"));
       }
       GroupMemberRecord target = findMember(members, targetNumericId);
       if (target == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
           ErrorCode.NOT_FOUND, "该用户不在群中"));
       }
       if (target.getRole() == ROLE_OWNER) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "不能移除群主"));
       }
       if (operator.getRole() <= target.getRole()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_KICK_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_KICK_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "无权移除该成员"));
       }
       return groupRepo.removeMember(numericGroupId, targetNumericId).map(v -> {
@@ -497,7 +455,7 @@ public class GroupManagementService extends ServiceBase {
         GroupMgmtProto.KickMemberResp respBody = GroupMgmtProto.KickMemberResp.newBuilder()
           .setCode(0).setMessage("success").build();
         LOG.info("成员已移除: groupId={} userId={} operator={}", numericGroupId, targetNumericId, operatorNumericId);
-        return buildResponse(message, CMD_GROUP_KICK_RESP_VALUE, respBody);
+        return WireResponder.reply(message, CMD_GROUP_KICK_RESP_VALUE, respBody);
       });
     });
   }
@@ -512,47 +470,39 @@ public class GroupManagementService extends ServiceBase {
   }
 
   private Future<ImMessage> handleGetGroupInfo(ImMessage message) {
-    GetGroupInfoRequest req = decode(message, GetGroupInfoRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_INFO_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 不能为空"));
-    }
-    String groupId = req.groupId();
+    GroupMgmtProto.GetGroupInfoReq req = WireResponder.parseBody(message, GroupMgmtProto.GetGroupInfoReq.parser());
+    long groupId = req.getGroupId();
 
-    return membershipDenial(message, CMD_GROUP_GET_INFO_RESP_VALUE, getUserIdFromHeaders(message), Long.parseLong(groupId))
+    return membershipDenial(message, CMD_GROUP_GET_INFO_RESP_VALUE, WireResponder.userId(message), groupId)
       .compose(denial -> {
         if (denial != null) {
           return Future.succeededFuture(denial);
         }
-        return groupRepo.findById(Long.parseLong(groupId))
+        return groupRepo.findById(groupId)
           .compose(group -> {
             if (group == null) {
-              return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_INFO_RESP_VALUE,
+              return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_GET_INFO_RESP_VALUE,
                 ErrorCode.NOT_FOUND, "群不存在"));
             }
             GroupMgmtProto.GetGroupInfoResp respBody = GroupMgmtProto.GetGroupInfoResp.newBuilder()
               .setCode(0).setMessage("success").setGroup(toProtoGroupInfo(group)).build();
-            return Future.succeededFuture(buildResponse(message, CMD_GROUP_GET_INFO_RESP_VALUE, respBody));
+            return Future.succeededFuture(WireResponder.reply(message, CMD_GROUP_GET_INFO_RESP_VALUE, respBody));
           });
       });
   }
 
   private Future<ImMessage> handleGetMembers(ImMessage message) {
-    GetGroupMembersRequest req = decode(message, GetGroupMembersRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 不能为空"));
-    }
-    String groupId = req.groupId();
+    GroupMgmtProto.GetGroupMembersReq req = WireResponder.parseBody(message, GroupMgmtProto.GetGroupMembersReq.parser());
+    long groupId = req.getGroupId();
 
-    return membershipDenial(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE, getUserIdFromHeaders(message), Long.parseLong(groupId))
+    return membershipDenial(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE, WireResponder.userId(message), groupId)
       .compose(denial -> {
         if (denial != null) {
           return Future.succeededFuture(denial);
         }
-        return groupRepo.findById(Long.parseLong(groupId)).compose(group -> {
+        return groupRepo.findById(groupId).compose(group -> {
           if (group == null) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE,
               ErrorCode.NOT_FOUND, "群不存在"));
           }
           return groupRepo.findMembers(group.getId())
@@ -568,22 +518,22 @@ public class GroupManagementService extends ServiceBase {
                   .setRole(m.getRole()).setJoinedAt(m.getJoinedAt()).build());
               }
               return Future.succeededFuture(
-                buildResponse(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE, resp.build()));
+                WireResponder.reply(message, CMD_GROUP_GET_MEMBERS_RESP_VALUE, resp.build()));
             });
         });
       });
   }
 
   private Future<ImMessage> handleGetMyGroups(ImMessage message) {
-    String userId = getUserIdFromHeaders(message);
+    String userId = WireResponder.userId(message);
     if (userId == null || userId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
 
     long numericId = Long.parseLong(userId);
     if (numericId == 0) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE,
         ErrorCode.UNAUTHORIZED, "用户不存在"));
     }
     return groupRepo.findGroupsByUserId(numericId)
@@ -591,27 +541,27 @@ public class GroupManagementService extends ServiceBase {
         GroupMgmtProto.GetMyGroupsResp.Builder resp =
           GroupMgmtProto.GetMyGroupsResp.newBuilder().setCode(0).setMessage("success");
         for (GroupInfo g : groups) resp.addGroups(toProtoGroupInfo(g));
-        return buildResponse(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE, resp.build());
+        return WireResponder.reply(message, CMD_GROUP_GET_MY_GROUPS_RESP_VALUE, resp.build());
       });
   }
 
   private Future<ImMessage> handleGetMsgReadStatus(ImMessage message) {
-    GroupMsgReadRequest req = decode(message, GroupMsgReadRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty() || req.seq() <= 0) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_MSG_READ_RESP_VALUE,
+    GroupMgmtProto.GetGroupMsgReadStatusReq req = WireResponder.parseBody(message, GroupMgmtProto.GetGroupMsgReadStatusReq.parser());
+    long groupId = req.getGroupId();
+    long seq = req.getSeq();
+    if (seq <= 0) {
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_MSG_READ_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "groupId 和 seq 不能为空"));
     }
-    String groupId = req.groupId();
-    long seq = req.seq();
 
-    return membershipDenial(message, CMD_GROUP_MSG_READ_RESP_VALUE, getUserIdFromHeaders(message), Long.parseLong(groupId))
+    return membershipDenial(message, CMD_GROUP_MSG_READ_RESP_VALUE, WireResponder.userId(message), groupId)
       .compose(denial -> {
         if (denial != null) {
           return Future.succeededFuture(denial);
         }
-        return groupRepo.findById(Long.parseLong(groupId)).compose(group -> {
+        return groupRepo.findById(groupId).compose(group -> {
           if (group == null) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_MSG_READ_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_MSG_READ_RESP_VALUE,
               ErrorCode.NOT_FOUND, "群不存在"));
           }
           return groupRepo.findMsgReaders(group.getId(), seq)
@@ -622,7 +572,7 @@ public class GroupManagementService extends ServiceBase {
                 resp.addReaders(GroupMgmtProto.GroupMsgReader.newBuilder()
                   .setUserId(r.userId()).setNickname(nn(r.nickname())).setAvatar(mediaUrlSigner.signAvatar(r.avatar())).build());
               }
-              return buildResponse(message, CMD_GROUP_MSG_READ_RESP_VALUE, resp.build());
+              return WireResponder.reply(message, CMD_GROUP_MSG_READ_RESP_VALUE, resp.build());
             });
         });
       });
@@ -632,14 +582,10 @@ public class GroupManagementService extends ServiceBase {
    * 全群成员已读游标：一次返回 user_id → last_read_seq，客户端本地计算各消息已读人数。
    */
   private Future<ImMessage> handleGetGroupReadState(ImMessage message) {
-    GroupReadStateRequest req = decode(message, GroupReadStateRequest.class);
-    if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_READ_STATE_RESP_VALUE,
-        ErrorCode.BAD_REQUEST, "groupId 不能为空"));
-    }
-    long groupId = Long.parseLong(req.groupId());
+    GroupMgmtProto.GetGroupReadStateReq req = WireResponder.parseBody(message, GroupMgmtProto.GetGroupReadStateReq.parser());
+    long groupId = req.getGroupId();
 
-    return membershipDenial(message, CMD_GROUP_READ_STATE_RESP_VALUE, getUserIdFromHeaders(message), groupId)
+    return membershipDenial(message, CMD_GROUP_READ_STATE_RESP_VALUE, WireResponder.userId(message), groupId)
       .compose(denial -> {
         if (denial != null) {
           return Future.succeededFuture(denial);
@@ -651,7 +597,7 @@ public class GroupManagementService extends ServiceBase {
             states.forEach((userId, lastReadSeq) -> resp.addMembers(
               GroupMgmtProto.MemberReadState.newBuilder()
                 .setUserId(userId).setLastReadSeq(lastReadSeq).build()));
-            return buildResponse(message, CMD_GROUP_READ_STATE_RESP_VALUE, resp.build());
+            return WireResponder.reply(message, CMD_GROUP_READ_STATE_RESP_VALUE, resp.build());
           });
       });
   }
@@ -662,21 +608,21 @@ public class GroupManagementService extends ServiceBase {
    */
   private Future<ImMessage> membershipDenial(ImMessage message, int respCmd, String userId, long groupId) {
     if (userId == null || userId.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, respCmd, ErrorCode.UNAUTHORIZED, "未认证用户"));
+      return Future.succeededFuture(WireResponder.error(message, respCmd, ErrorCode.UNAUTHORIZED, "未认证用户"));
     }
     long numericUserId;
     try {
       numericUserId = Long.parseLong(userId);
     } catch (NumberFormatException e) {
-      return Future.succeededFuture(buildErrorResp(message, respCmd, ErrorCode.UNAUTHORIZED, "无效用户"));
+      return Future.succeededFuture(WireResponder.error(message, respCmd, ErrorCode.UNAUTHORIZED, "无效用户"));
     }
     return groupRepo.findById(groupId).compose(group -> {
       if (group == null) {
-        return Future.succeededFuture(buildErrorResp(message, respCmd, ErrorCode.NOT_FOUND, "群不存在"));
+        return Future.succeededFuture(WireResponder.error(message, respCmd, ErrorCode.NOT_FOUND, "群不存在"));
       }
       return groupRepo.isMember(groupId, numericUserId)
         .map(isMember -> isMember ? null
-          : buildErrorResp(message, respCmd, ErrorCode.UNAUTHORIZED, "你不是该群成员"));
+          : WireResponder.error(message, respCmd, ErrorCode.UNAUTHORIZED, "你不是该群成员"));
     });
   }
 

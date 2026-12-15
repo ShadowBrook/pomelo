@@ -1,9 +1,8 @@
 package com.github.moxib.pomelo.logic.chat;
 
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
-import com.github.moxib.pomelo.logic.model.requests.CtrlRequest;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.proto.ctrl.CtrlProto;
 import io.vertx.core.Future;
 import org.slf4j.Logger;
@@ -11,7 +10,7 @@ import org.slf4j.LoggerFactory;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class CtrlService extends ServiceBase {
+public class CtrlService {
 
   private static final Logger LOG = LoggerFactory.getLogger(CtrlService.class);
 
@@ -20,16 +19,16 @@ public class CtrlService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      CtrlRequest req = decode(message, CtrlRequest.class);
-      LOG.info("收到控制命令请求，ctrlType: {}", req.ctrlType());
+      CtrlProto.CtrlReq req = WireResponder.parseBody(message, CtrlProto.CtrlReq.parser());
+      LOG.info("收到控制命令请求，ctrlType: {}", req.getCtrlTypeValue());
 
       CtrlProto.CtrlResp respBody = CtrlProto.CtrlResp.newBuilder()
         .setCode(0).setMessage("success").build();
 
-      return Future.succeededFuture(buildResponse(message, CMD_CTRL_RESP_VALUE, respBody));
+      return Future.succeededFuture(WireResponder.reply(message, CMD_CTRL_RESP_VALUE, respBody));
     } catch (Exception e) {
       LOG.error("处理控制命令请求失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_CTRL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "处理控制命令失败，请稍后重试"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_CTRL_RESP_VALUE, ErrorCode.INTERNAL_ERROR, "处理控制命令失败，请稍后重试"));
     }
   }
 }

@@ -2,10 +2,10 @@ package com.github.moxib.pomelo.logic.profile;
 
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.media.ObjectKeys;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.shared.PgPoolFactory;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.proto.profile.ProfileProto;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -28,7 +28,7 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.CMD_PROFILE_U
  * 不做变更扇出推送：头像变更低频，向全部好友/群成员推送扇出过大；
  * 新鲜度由客户端在展示点（进入聊天/搜索/拉成员列表）读时拉取保证。
  */
-public class ProfileService extends ServiceBase {
+public class ProfileService {
 
   private static final Logger LOG = LoggerFactory.getLogger(ProfileService.class);
 
@@ -60,17 +60,17 @@ public class ProfileService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || !userId.matches("\\d{1,20}")) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
-      ProfileProto.ProfileUpdateReq req = decode(message, ProfileProto.ProfileUpdateReq.class);
+      ProfileProto.ProfileUpdateReq req = WireResponder.parseBody(message, ProfileProto.ProfileUpdateReq.parser());
       // proto3 optional：字段未出现的项不更新（与「设置空串=清除」区分开）
       boolean hasAvatar = req.hasAvatar();
       boolean hasSignature = req.hasSignature();
       if (!hasAvatar && !hasSignature) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "avatar 和 signature 至少提供一个"));
       }
       String avatar = hasAvatar ? req.getAvatar().trim() : null;
@@ -79,12 +79,12 @@ public class ProfileService extends ServiceBase {
       if (hasAvatar && !avatar.isEmpty()) {
         String invalid = validateAvatar(userId, avatar);
         if (invalid != null) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
             ErrorCode.BAD_REQUEST, invalid));
         }
       }
       if (signature != null && signature.length() > MAX_SIGNATURE_LENGTH) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "个性签名不能超过 " + MAX_SIGNATURE_LENGTH + " 个字符"));
       }
 
@@ -106,7 +106,7 @@ public class ProfileService extends ServiceBase {
         .execute(params)
         .map(rows -> {
           if (rows.rowCount() == 0) {
-            return buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE, ErrorCode.NOT_FOUND, "用户不存在");
+            return WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE, ErrorCode.NOT_FOUND, "用户不存在");
           }
           LOG.info("资料已更新: userId={} avatar={} signature={}", userId, hasAvatar, hasSignature);
           ProfileProto.ProfileUpdateResp.Builder respBody = ProfileProto.ProfileUpdateResp.newBuilder()
@@ -117,16 +117,16 @@ public class ProfileService extends ServiceBase {
           if (hasSignature) {
             respBody.setSignature(signature);
           }
-          return buildResponse(message, CMD_PROFILE_UPDATE_RESP_VALUE, respBody.build());
+          return WireResponder.reply(message, CMD_PROFILE_UPDATE_RESP_VALUE, respBody.build());
         })
         .recover(e -> {
           LOG.error("资料更新失败 userId={}", userId, e);
-          return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
             ErrorCode.INTERNAL_ERROR, "更新失败"));
         });
     } catch (Exception e) {
       LOG.error("资料更新请求处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_PROFILE_UPDATE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_PROFILE_UPDATE_RESP_VALUE,
         ErrorCode.INTERNAL_ERROR, "资料更新请求格式错误"));
     }
   }

@@ -4,14 +4,13 @@ import com.github.moxib.pomelo.logic.media.MediaKeyGuard;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.shared.MessageExtCodec;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
 import com.github.moxib.pomelo.logic.model.GroupMemberRecord;
 import com.github.moxib.pomelo.logic.model.GroupMsgContext;
-import com.github.moxib.pomelo.logic.model.requests.C2GRequest;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.common.CommonProto;
@@ -20,6 +19,7 @@ import com.github.moxib.pomelo.seqsvr.client.SeqClientService;
 import com.google.protobuf.ByteString;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class C2GService extends ServiceBase {
+public class C2GService {
 
   private static final Logger LOG = LoggerFactory.getLogger(C2GService.class);
 
@@ -63,45 +63,49 @@ public class C2GService extends ServiceBase {
       String senderUserName = varHeaders != null ? varHeaders.get("userName") : null;
       String senderNickname = varHeaders != null ? varHeaders.get("nickname") : null;
 
-      C2GRequest req = decode(message, C2GRequest.class);
-      if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+      GroupProto.C2GReq req = WireResponder.parseBody(message, GroupProto.C2GReq.parser());
+      long numericGroupId = req.getGroupId();
+      if (numericGroupId <= 0) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "groupId 不能为空"));
       }
-      String groupId = req.groupId();
-      C2GRequest.MessageBody msg = req.message();
-      if (msg == null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+      if (!req.hasMessage()) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "message 不能为空"));
       }
-      String content = msg.content();
-      int msgType = msg.msgType();
-      final String fExt = msg.ext();
-      long clientMsgId = parseClientMsgId(req.messageId(), message.getMessageId());
+      CommonProto.MessageContent msg = req.getMessage();
+      String content = msg.getContent().toStringUtf8();
+      int msgType = msg.getMsgTypeValue();
+      String extJson = null;
+      if (msg.getExtCount() > 0) {
+        JsonObject o = new JsonObject();
+        msg.getExtMap().forEach(o::put);
+        extJson = o.encode();
+      }
+      final String fExt = extJson;
+      long clientMsgId = WireResponder.parseClientMsgId(req.getMessageId(), message.getMessageId());
       if (clientMsgId == 0) {
         // 兜底用 Snowflake 而非墙钟毫秒：毫秒级兜底会在同毫秒内碰撞，
-        // 触发唯一键冲突被吞、消息静默丢失（详见 ServiceBase#parseClientMsgId）
+        // 触发唯一键冲突被吞、消息静默丢失（详见 WireResponder#parseClientMsgId）
         clientMsgId = snowflake.nextId();
       }
 
       if (senderUserId == null || senderUserId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
 
       long senderNumericId = Long.parseLong(senderUserId);
       if (senderNumericId == 0) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "发送者不存在"));
       }
 
       // 媒体对象归属校验：不校验则任意群成员可借群消息给他人对象换取下载链接
       String mediaError = MediaKeyGuard.validate(msgType, content, senderUserId);
       if (mediaError != null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
       }
-
-      long numericGroupId = Long.parseLong(groupId);
 
       final String fSenderUserName = senderUserName;
       final String fSenderNickname = senderNickname;
@@ -112,15 +116,15 @@ public class C2GService extends ServiceBase {
       // Caffeine 缓存群上下文（5s TTL），未命中时单次 DB 查询
       return memberCtxCache.get(numericGroupId, senderNumericId).compose(gctx -> {
         if (!gctx.groupExists()) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
             ErrorCode.NOT_FOUND, "群不存在"));
         }
         if (!gctx.isMember()) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
             ErrorCode.UNAUTHORIZED, "你不是该群成员"));
         }
         if (gctx.isMuted()) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
             ErrorCode.UNAUTHORIZED, "你已被禁言"));
         }
 
@@ -142,7 +146,7 @@ public class C2GService extends ServiceBase {
       });
     } catch (Exception e) {
       LOG.error("C2G 消息处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_C2G_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "消息格式错误"));
     }
   }
@@ -242,7 +246,7 @@ public class C2GService extends ServiceBase {
       .setMessageId(result.messageId()).setGroupId(result.groupId())
       .setServerTime(result.serverTime()).setSeq(result.seq())
       .build();
-    return buildResponse(request, CMD_C2G_RESP_VALUE, respBody);
+    return WireResponder.reply(request, CMD_C2G_RESP_VALUE, respBody);
   }
 
   private record C2GRespResult(int code, String message, long messageId,

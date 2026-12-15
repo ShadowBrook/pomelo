@@ -5,14 +5,13 @@ import com.github.moxib.pomelo.logic.ai.StreamService;
 import com.github.moxib.pomelo.logic.media.MediaKeyGuard;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.model.C2CReqContext;
 import com.github.moxib.pomelo.logic.model.C2CRespResult;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
-import com.github.moxib.pomelo.logic.model.requests.C2CRequest;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.chat.ChatProto;
@@ -31,7 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-public class C2CService extends ServiceBase {
+public class C2CService {
 
   private static final Logger LOG = LoggerFactory.getLogger(C2CService.class);
 
@@ -72,24 +71,24 @@ public class C2CService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      C2CRequest req = decode(message, C2CRequest.class);
-      C2CRequest.MessageBody msg = req.message();
+      ChatProto.C2CReq req = WireResponder.parseBody(message, ChatProto.C2CReq.parser());
+      CommonProto.MessageContent msg = req.getMessage();
       // 身份只信 gateway 规范化后的 varHeader；缺失即未认证，绝不回退读取 body 中的 senderId
-      String senderUserId = getUserIdFromHeaders(message);
+      String senderUserId = WireResponder.userId(message);
       if (senderUserId == null || senderUserId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
-      String recipientUserId = req.recipientId();
-      String content = msg.content();
-      int msgType = msg.msgType();
-      long clientMsgId = resolveClientMsgId(req.messageId(), message);
-      long timestamp = req.timestamp() != 0 ? req.timestamp() : System.currentTimeMillis();
+      long recipientId = req.getRecipientId();
+      String content = msg.getContent().toStringUtf8();
+      int msgType = msg.getMsgTypeValue();
+      long clientMsgId = resolveClientMsgId(req.getMessageId(), message);
+      long timestamp = msg.getTimestamp() != 0 ? msg.getTimestamp() : System.currentTimeMillis();
 
-      if (recipientUserId == null || recipientUserId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "recipientId 不能为空"));
+      if (recipientId == 0) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.NOT_FOUND, "接收者不存在"));
       }
-      if (content != null && content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息内容超过大小上限"));
+      if (content.getBytes(StandardCharsets.UTF_8).length > MAX_CONTENT_BYTES) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息内容超过大小上限"));
       }
 
       Map<String, String> varHeaders = message.getVarHeaders();
@@ -98,17 +97,13 @@ public class C2CService extends ServiceBase {
 
       long senderId = Long.parseLong(senderUserId);
       if (senderId == 0) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.UNAUTHORIZED, "发送者不存在"));
-      }
-      long recipientId = Long.parseLong(recipientUserId);
-      if (recipientId == 0) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.NOT_FOUND, "接收者不存在"));
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.UNAUTHORIZED, "发送者不存在"));
       }
 
       // 媒体对象归属校验：不校验则任意用户可借自发的消息给他人对象换取下载链接
       String mediaError = MediaKeyGuard.validate(msgType, content, senderUserId);
       if (mediaError != null) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
+        return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
       }
 
       C2CReqContext ctx = C2CReqContext.builder()
@@ -126,7 +121,7 @@ public class C2CService extends ServiceBase {
         .map(result -> buildC2CResponse(message, result));
     } catch (Exception e) {
       LOG.error("C2C 消息处理失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息格式错误"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, "消息格式错误"));
     }
   }
 
@@ -283,15 +278,15 @@ public class C2CService extends ServiceBase {
       .setCode(result.getCode()).setMessage(result.getMessage())
       .setMessageId(result.getMessageId()).setServerTime(result.getServerTime())
       .setSeq(result.getSeq()).build();
-    return buildResponse(request, CMD_C2C_RESP_VALUE, respBody);
+    return WireResponder.reply(request, CMD_C2C_RESP_VALUE, respBody);
   }
 
   /**
    * 幂等键兜底用 Snowflake 而非墙钟毫秒：毫秒级兜底会在同毫秒内碰撞，
-   * 触发唯一键冲突被吞、消息静默丢失（详见 {@link ServiceBase#parseClientMsgId}）。
+   * 触发唯一键冲突被吞、消息静默丢失（详见 {@link WireResponder#parseClientMsgId}）。
    */
   private long resolveClientMsgId(long bodyMessageId, ImMessage message) {
-    long cid = parseClientMsgId(bodyMessageId, message.getMessageId());
+    long cid = WireResponder.parseClientMsgId(bodyMessageId, message.getMessageId());
     return cid != 0 ? cid : snowflake.nextId();
   }
 }

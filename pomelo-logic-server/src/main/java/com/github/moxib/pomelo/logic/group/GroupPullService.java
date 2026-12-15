@@ -2,13 +2,12 @@ package com.github.moxib.pomelo.logic.group;
 
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.shared.MessageExtCodec;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
 import com.github.moxib.pomelo.logic.model.UserIdInfo;
-import com.github.moxib.pomelo.logic.model.requests.GroupPullMsgRequest;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.pull.PullProto;
 import com.google.protobuf.ByteString;
@@ -25,7 +24,7 @@ import java.util.stream.Collectors;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
 
-public class GroupPullService extends ServiceBase {
+public class GroupPullService {
 
   private static final Logger LOG = LoggerFactory.getLogger(GroupPullService.class);
   private static final int DEFAULT_LIMIT = 50;
@@ -46,38 +45,37 @@ public class GroupPullService extends ServiceBase {
 
   public Future<ImMessage> process(ImMessage message) {
     try {
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || userId.isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
 
-      GroupPullMsgRequest req = decode(message, GroupPullMsgRequest.class);
-      if (req == null || req.groupId() == null || req.groupId().isEmpty()) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
+      PullProto.PullGroupMsgReq req = WireResponder.parseBody(message, PullProto.PullGroupMsgReq.parser());
+      long numericGroupId = req.getGroupId();
+      if (numericGroupId <= 0) {
+        return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
           ErrorCode.BAD_REQUEST, "groupId 不能为空"));
       }
-      String groupId = req.groupId();
-      int limit = resolvePullLimit(req.limit(), DEFAULT_LIMIT, maxPullLimit);
-      boolean backward = req.isBackward();
-      long rawCursor = req.cursor();
+      int limit = WireResponder.resolvePullLimit(req.getLimit(), DEFAULT_LIMIT, maxPullLimit);
+      boolean backward = req.getIsBackward();
+      long rawCursor = req.getCursor();
 
       long cursor = backward && rawCursor <= 0 ? Long.MAX_VALUE : rawCursor;
 
       LOG.info("拉取群消息: userId={} groupId={} cursor={} limit={} backward={}",
-        userId, groupId, cursor, limit, backward);
+        userId, numericGroupId, cursor, limit, backward);
 
-      long numericGroupId = Long.parseLong(groupId);
       long numericUserId = Long.parseLong(userId);
       return groupRepo.findById(numericGroupId).compose(group -> {
         if (group == null) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
             ErrorCode.NOT_FOUND, "群不存在"));
         }
         // 成员资格校验：非成员不得读取群消息
         return groupRepo.isMember(numericGroupId, numericUserId).compose(isMember -> {
           if (!isMember) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
               ErrorCode.UNAUTHORIZED, "你不是该群成员"));
           }
           return groupRepo.pullMessages(numericGroupId, cursor, limit, backward)
@@ -86,8 +84,8 @@ public class GroupPullService extends ServiceBase {
       });
     } catch (Exception e) {
       LOG.error("群消息拉取失败", e);
-      return Future.succeededFuture(buildErrorResp(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
-        ErrorCode.INTERNAL_ERROR, "拉取失败：" + e.getMessage()));
+      return Future.succeededFuture(WireResponder.error(message, CMD_GROUP_PULL_MSG_RESP_VALUE,
+        ErrorCode.INTERNAL_ERROR, "群消息拉取失败"));
     }
   }
 
@@ -132,12 +130,12 @@ public class GroupPullService extends ServiceBase {
       MessageExtCodec.inject(mc, m.getExt());
       resp.addMessages(mc);
     }
-    return buildResponse(request, CMD_GROUP_PULL_MSG_RESP_VALUE, resp.build());
+    return WireResponder.reply(request, CMD_GROUP_PULL_MSG_RESP_VALUE, resp.build());
   }
 
   private ImMessage buildEmptyPullResp(ImMessage request) {
     PullProto.PullResp respBody = PullProto.PullResp.newBuilder()
       .setCode(0).setMessage("success").setHasMore(false).build();
-    return buildResponse(request, CMD_GROUP_PULL_MSG_RESP_VALUE, respBody);
+    return WireResponder.reply(request, CMD_GROUP_PULL_MSG_RESP_VALUE, respBody);
   }
 }

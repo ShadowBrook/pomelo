@@ -1,8 +1,7 @@
 package com.github.moxib.pomelo.logic.call;
 
-import com.github.moxib.pomelo.logic.chat.C2CService;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
-import com.github.moxib.pomelo.logic.shared.ServiceBase;
+import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
@@ -12,10 +11,6 @@ import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.model.CallSession;
 import com.github.moxib.pomelo.logic.model.GroupMemberRecord;
 import com.github.moxib.pomelo.logic.model.MessageRecord;
-import com.github.moxib.pomelo.logic.model.requests.CallAcceptRequest;
-import com.github.moxib.pomelo.logic.model.requests.CallEndRequest;
-import com.github.moxib.pomelo.logic.model.requests.CallInviteRequest;
-import com.github.moxib.pomelo.logic.model.requests.CallTokenRequest;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.call.CallProto;
 import com.github.moxib.pomelo.proto.chat.ChatProto;
@@ -63,7 +58,7 @@ import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
  * 收尾三重保险：客户端显式 END（主路径）→ 振铃/通话上限定时器 →
  * {@link #onLiveKitWebhook}（进程被杀/断网未发 END 的兜底）。
  */
-public class CallService extends ServiceBase {
+public class CallService {
 
   private static final Logger LOG = LoggerFactory.getLogger(CallService.class);
 
@@ -150,9 +145,9 @@ public class CallService extends ServiceBase {
   public Future<ImMessage> process(ImMessage message) {
     int cmd = message.getCmd();
     try {
-      String userId = getUserIdFromHeaders(message);
+      String userId = WireResponder.userId(message);
       if (userId == null || userId.isBlank()) {
-        return Future.succeededFuture(buildErrorResp(message, respCmdFor(cmd), ErrorCode.UNAUTHORIZED, "未认证用户"));
+        return Future.succeededFuture(WireResponder.error(message, respCmdFor(cmd), ErrorCode.UNAUTHORIZED, "未认证用户"));
       }
       long uid = Long.parseLong(userId);
       return switch (cmd) {
@@ -161,13 +156,13 @@ public class CallService extends ServiceBase {
         case CMD_CALL_END_REQ_VALUE -> end(message, uid);
         case CMD_CALL_TOKEN_REQ_VALUE -> token(message, uid);
         default -> Future.succeededFuture(
-          buildErrorResp(message, respCmdFor(cmd), ErrorCode.UNKNOWN_CMD, "未知通话命令"));
+          WireResponder.error(message, respCmdFor(cmd), ErrorCode.UNKNOWN_CMD, "未知通话命令"));
       };
     } catch (NumberFormatException e) {
-      return Future.succeededFuture(buildErrorResp(message, respCmdFor(cmd), ErrorCode.BAD_REQUEST, "非法用户身份"));
+      return Future.succeededFuture(WireResponder.error(message, respCmdFor(cmd), ErrorCode.BAD_REQUEST, "非法用户身份"));
     } catch (Exception e) {
       LOG.error("通话命令处理失败 cmd={}", cmd, e);
-      return Future.succeededFuture(buildErrorResp(message, respCmdFor(cmd), ErrorCode.INTERNAL_ERROR, "通话服务异常"));
+      return Future.succeededFuture(WireResponder.error(message, respCmdFor(cmd), ErrorCode.INTERNAL_ERROR, "通话服务异常"));
     }
   }
 
@@ -176,23 +171,24 @@ public class CallService extends ServiceBase {
   // ------------------------------------------------------------------
 
   private Future<ImMessage> invite(ImMessage message, long callerId) {
-    CallInviteRequest req = decode(message, CallInviteRequest.class);
-    if (req.mediaType() != CallProto.CallMediaType.CALL_MEDIA_AUDIO_VALUE
-      && req.mediaType() != CallProto.CallMediaType.CALL_MEDIA_VIDEO_VALUE) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE, ErrorCode.BAD_REQUEST, "非法的媒体类型"));
+    CallProto.CallInviteReq req = WireResponder.parseBody(message, CallProto.CallInviteReq.parser());
+    int mediaType = req.getMediaTypeValue();
+    if (mediaType != CallProto.CallMediaType.CALL_MEDIA_AUDIO_VALUE
+      && mediaType != CallProto.CallMediaType.CALL_MEDIA_VIDEO_VALUE) {
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE, ErrorCode.BAD_REQUEST, "非法的媒体类型"));
     }
     // 被叫列表（去重保序）：peer_ids 优先，空则回退单被叫字段（1:1 兼容）
     List<Long> peers = normalizePeers(req, callerId);
     if (peers.isEmpty()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE, ErrorCode.BAD_REQUEST, "非法的被叫"));
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE, ErrorCode.BAD_REQUEST, "非法的被叫"));
     }
     if (peers.size() + 1 > maxParticipants) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "通话人数超限，最多支持 " + maxParticipants + " 人（含主叫）"));
     }
-    final long groupId = req.groupId();
+    final long groupId = req.getGroupId();
     if (groupId < 0) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
         ErrorCode.BAD_REQUEST, "非法的群 ID"));
     }
 
@@ -201,17 +197,17 @@ public class CallService extends ServiceBase {
       : groupRepo.isMember(groupId, callerId);
     return groupOk.compose(isMember -> {
       if (!isMember) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "仅群成员可发起群聊通话"));
       }
       return areAllFriends(callerId, peers).compose(allFriends -> {
       if (!allFriends) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
           ErrorCode.UNAUTHORIZED, "仅支持好友之间通话"));
       }
       return store.getActiveCall(callerId).compose(callerBusy -> {
         if (callerBusy != null) {
-          return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+          return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
             ErrorCode.CONFLICT, "你已在通话中"));
         }
         // 被叫占位是忙线的唯一仲裁（SET NX 原子），任一忙线则整场失败；主叫随后占位
@@ -222,29 +218,29 @@ public class CallService extends ServiceBase {
 
         return markCalleesBusy(peers, callId).compose(allFree -> {
           if (!allFree) {
-            return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+            return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
               ErrorCode.CONFLICT, "对方忙，请稍后再拨"));
           }
           return store.tryMarkBusy(callerId, callId, maxDurationMs).compose(callerClaimed -> {
             if (!callerClaimed) {
               return clearBusyAll(peers)
-                .compose(v -> Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+                .compose(v -> Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
                   ErrorCode.CONFLICT, "你已在通话中")));
             }
             CallSession session = CallSession.ringing(callId, room, callerId, peers,
-              req.mediaType(), now, groupId);
+              mediaType, now, groupId);
             return rooms.createRoom(room, roomEmptyTimeoutSec, maxParticipants)
               .compose(v -> store.saveSession(session, maxDurationMs)
                 .compose(v2 -> store.bindRoom(room, callId, maxDurationMs))
                 .compose(v3 -> callRepo.insert(callIdNum, room, callerId, session.calleeId,
-                  req.mediaType(), now, joinIds(session.effectiveParticipants()))))
+                  mediaType, now, joinIds(session.effectiveParticipants()))))
               .compose(v -> {
                 ringTimers.put(callId, vertx.setTimer(ringTimeoutMs,
                   t -> endBySystem(callId, END_REASON_TIMEOUT_VALUE)));
                 pushRinging(session, message.getVarHeaders());
                 LOG.info("通话振铃: callId={} caller={} callees={} media={}",
-                  callId, callerId, peers, req.mediaType());
-                return Future.succeededFuture(buildResponse(message, CMD_CALL_INVITE_RESP_VALUE,
+                  callId, callerId, peers, mediaType);
+                return Future.succeededFuture(WireResponder.reply(message, CMD_CALL_INVITE_RESP_VALUE,
                   CallProto.CallInviteResp.newBuilder()
                     .setCode(0).setMessage("success").setCallId(callId).build()));
               })
@@ -254,7 +250,7 @@ public class CallService extends ServiceBase {
                 // 落库/写 Redis 失败时房间已经建出来了：本地删掉，否则空房间要挂到
                 // empty_timeout（= 通话上限，最长 2 小时）才被回收
                 deleteRoomQuietly(room);
-                return Future.succeededFuture(buildErrorResp(message, CMD_CALL_INVITE_RESP_VALUE,
+                return Future.succeededFuture(WireResponder.error(message, CMD_CALL_INVITE_RESP_VALUE,
                   ErrorCode.INTERNAL_ERROR, "通话服务暂不可用"));
               });
           });
@@ -265,9 +261,9 @@ public class CallService extends ServiceBase {
   }
 
   /** 被叫去重（保序），过滤非法值与自己；legacy 单被叫请求回退为单元素列表 */
-  private static List<Long> normalizePeers(CallInviteRequest req, long callerId) {
-    List<Long> raw = (req.peerIds() != null && !req.peerIds().isEmpty())
-      ? req.peerIds() : List.of(req.peerId());
+  private static List<Long> normalizePeers(CallProto.CallInviteReq req, long callerId) {
+    List<Long> raw = req.getPeerIdsCount() > 0
+      ? req.getPeerIdsList() : List.of(req.getPeerId());
     LinkedHashSet<Long> deduped = new LinkedHashSet<>();
     for (Long p : raw) {
       if (p != null && p > 0 && p != callerId) {
@@ -341,18 +337,19 @@ public class CallService extends ServiceBase {
   // ------------------------------------------------------------------
 
   private Future<ImMessage> accept(ImMessage message, long uid) {
-    CallAcceptRequest req = decode(message, CallAcceptRequest.class);
-    if (req.callId() == null || req.callId().isBlank()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_ACCEPT_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
+    CallProto.CallAcceptReq req = WireResponder.parseBody(message, CallProto.CallAcceptReq.parser());
+    String callId = req.getCallId();
+    if (callId.isBlank()) {
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
     }
-    return serializeByCallId(req.callId(), () -> doAccept(message, req.callId(), uid));
+    return serializeByCallId(callId, () -> doAccept(message, callId, uid));
   }
 
   private Future<ImMessage> doAccept(ImMessage message, String callId, long uid) {
     return store.getSession(callId).compose(session -> {
       // 身份只信 varHeader：主叫自己与未受邀者一律拒绝；被叫拒接后已从会话移除
       if (session == null || !session.canJoin(uid)) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_ACCEPT_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE,
           ErrorCode.NOT_FOUND, "通话不存在或已结束"));
       }
       boolean firstAccept = session.state == CallSession.STATE_RINGING;
@@ -375,7 +372,7 @@ public class CallService extends ServiceBase {
         myToken = tokens.issue(uid, session.room);
         callerToken = tokens.issue(session.callerId, session.room);
       } catch (IllegalStateException e) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_ACCEPT_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE,
           ErrorCode.INTERNAL_ERROR, "通话服务未配置：" + e.getMessage()));
       }
 
@@ -407,7 +404,7 @@ public class CallService extends ServiceBase {
         pushRouter.push(new PushEnvelope(String.valueOf(session.callerId), CMD_CALL_EVENT_PUSH_VALUE, push.toByteArray()));
         LOG.info("通话接听: callId={} uid={} first={} participants={}",
           session.callId, uid, firstAccept, session.effectiveParticipants());
-        return Future.succeededFuture(buildResponse(message, CMD_CALL_ACCEPT_RESP_VALUE, resp));
+        return Future.succeededFuture(WireResponder.reply(message, CMD_CALL_ACCEPT_RESP_VALUE, resp));
       });
     });
   }
@@ -429,17 +426,18 @@ public class CallService extends ServiceBase {
   // ------------------------------------------------------------------
 
   private Future<ImMessage> end(ImMessage message, long uid) {
-    CallEndRequest req = decode(message, CallEndRequest.class);
-    if (req.callId() == null || req.callId().isBlank()) {
-      return Future.succeededFuture(buildErrorResp(message, CMD_CALL_END_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
+    CallProto.CallEndReq req = WireResponder.parseBody(message, CallProto.CallEndReq.parser());
+    String callId = req.getCallId();
+    if (callId.isBlank()) {
+      return Future.succeededFuture(WireResponder.error(message, CMD_CALL_END_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
     }
-    return store.getSession(req.callId()).compose(session -> {
+    return store.getSession(callId).compose(session -> {
       // 非参与方的结束请求直接拒绝（防止任何人拆散他人通话）
       if (session == null || !session.involves(uid)) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_END_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_END_RESP_VALUE,
           ErrorCode.NOT_FOUND, "通话不存在或已结束"));
       }
-      ImMessage okResp = buildResponse(message, CMD_CALL_END_RESP_VALUE,
+      ImMessage okResp = WireResponder.reply(message, CMD_CALL_END_RESP_VALUE,
         CallProto.CallEndResp.newBuilder().setCode(0).setMessage("success").build());
       // 结束原因由服务端按「角色 × 状态」裁定，不信任客户端上报
       if (session.state == CallSession.STATE_RINGING) {
@@ -466,20 +464,20 @@ public class CallService extends ServiceBase {
   // ------------------------------------------------------------------
 
   private Future<ImMessage> token(ImMessage message, long uid) {
-    CallTokenRequest req = decode(message, CallTokenRequest.class);
-    return store.getSession(req.callId()).compose(session -> {
+    CallProto.CallTokenReq req = WireResponder.parseBody(message, CallProto.CallTokenReq.parser());
+    return store.getSession(req.getCallId()).compose(session -> {
       if (session == null || session.state != CallSession.STATE_ACTIVE || !session.involves(uid)) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_TOKEN_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_TOKEN_RESP_VALUE,
           ErrorCode.NOT_FOUND, "通话不存在或未接通"));
       }
       String token;
       try {
         token = tokens.issue(uid, session.room);
       } catch (IllegalStateException e) {
-        return Future.succeededFuture(buildErrorResp(message, CMD_CALL_TOKEN_RESP_VALUE,
+        return Future.succeededFuture(WireResponder.error(message, CMD_CALL_TOKEN_RESP_VALUE,
           ErrorCode.INTERNAL_ERROR, "通话服务未配置：" + e.getMessage()));
       }
-      return Future.succeededFuture(buildResponse(message, CMD_CALL_TOKEN_RESP_VALUE,
+      return Future.succeededFuture(WireResponder.reply(message, CMD_CALL_TOKEN_RESP_VALUE,
         CallProto.CallTokenResp.newBuilder()
           .setCode(0).setMessage("success")
           .setRoom(session.room).setToken(token).setWsUrl(tokens.wsUrl())
