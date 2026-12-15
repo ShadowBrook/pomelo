@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.seqsvr.mediate;
 
-import com.github.moxib.pomelo.config.ClusterHelper;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import io.vertx.core.Vertx;
 

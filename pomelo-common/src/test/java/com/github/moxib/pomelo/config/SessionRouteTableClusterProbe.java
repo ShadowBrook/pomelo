@@ -1,5 +1,7 @@
 package com.github.moxib.pomelo.config;
 
+import com.github.moxib.pomelo.routing.SessionRouteTable;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import io.github.shadowbrook.RedisClusterManager;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;

@@ -1,7 +1,7 @@
 package com.github.moxib.pomelo.logic.id;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
-import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
+import com.github.moxib.pomelo.logic.shared.RedisFactory;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.redis.client.RedisConnection;

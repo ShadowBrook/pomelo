@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.gateway;
 
-import com.github.moxib.pomelo.config.ClusterHelper;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.gateway.handler.MessageDispatcher;
 import com.github.moxib.pomelo.gateway.handler.SessionRegistry;

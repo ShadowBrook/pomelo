@@ -1,10 +1,10 @@
 package com.github.moxib.pomelo.logic;
 
-import com.github.moxib.pomelo.config.ClusterHelper;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.id.WorkerIdResolver;
-import com.github.moxib.pomelo.logic.infrastructure.RedisFactory;
+import com.github.moxib.pomelo.logic.shared.RedisFactory;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;

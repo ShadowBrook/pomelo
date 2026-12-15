@@ -1,7 +1,7 @@
 package com.github.moxib.pomelo.gateway;
 
-import com.github.moxib.pomelo.model.PushCodec;
-import com.github.moxib.pomelo.model.PushEnvelope;
+import com.github.moxib.pomelo.routing.PushCodec;
+import com.github.moxib.pomelo.routing.PushEnvelope;
 import io.vertx.core.Vertx;
 import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;

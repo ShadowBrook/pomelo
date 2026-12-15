@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.gateway.handler;
 
-import com.github.moxib.pomelo.config.SessionRouteTable;
+import com.github.moxib.pomelo.routing.SessionRouteTable;
 import io.vertx.core.Vertx;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

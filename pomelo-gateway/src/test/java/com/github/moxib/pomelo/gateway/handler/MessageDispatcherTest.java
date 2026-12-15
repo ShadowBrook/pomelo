@@ -2,9 +2,9 @@ package com.github.moxib.pomelo.gateway.handler;
 
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
-import com.github.moxib.pomelo.config.JwtTokenParser;
-import com.github.moxib.pomelo.model.PushCodec;
-import com.github.moxib.pomelo.model.PushEnvelope;
+import com.github.moxib.pomelo.security.JwtTokenParser;
+import com.github.moxib.pomelo.routing.PushCodec;
+import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.auth.AuthProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.ctrl.CtrlProto;

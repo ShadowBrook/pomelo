@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.logic;
 
-import com.github.moxib.pomelo.config.JwtTokenParser;
+import com.github.moxib.pomelo.security.JwtTokenParser;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;

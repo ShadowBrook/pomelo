@@ -126,7 +126,7 @@ public final class ConfigHolder {
   }
 
   /** 对含密钥/口令语义的配置叶子节点脱敏，防止开启 DEBUG 日志时外泄敏感凭据 */
-  static String redactIfSensitive(String path, String value) {
+  public static String redactIfSensitive(String path, String value) {
     return isSensitivePath(path) ? "<redacted>" : value;
   }
 

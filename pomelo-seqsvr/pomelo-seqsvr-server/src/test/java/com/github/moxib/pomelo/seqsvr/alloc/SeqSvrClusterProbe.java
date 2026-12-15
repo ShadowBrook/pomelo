@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.seqsvr.alloc;
 
-import com.github.moxib.pomelo.config.ClusterHelper;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import com.github.moxib.pomelo.seqsvr.rpc.SeqSvrAddresses;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;

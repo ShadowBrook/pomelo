@@ -1,6 +1,6 @@
 package com.github.moxib.pomelo.seqsvr.alloc;
 
-import com.github.moxib.pomelo.config.ClusterHelper;
+import com.github.moxib.pomelo.runtime.ClusterHelper;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.seqsvr.proto.AllocState;
 import com.github.moxib.pomelo.seqsvr.proto.RangeId;
