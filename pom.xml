@@ -16,6 +16,7 @@
     <module>pomelo-seqsvr</module>
     <module>pomelo-benchmark</module>
     <module>pomelo-llm</module>
+    <module>pomelo-mq</module>
     <module>pomelo-ai</module>
   </modules>
 
@@ -36,6 +37,7 @@
     <!-- 与 vertx-micrometer-metrics 5.1.5 自带的 micrometer 版本对齐 -->
     <micrometer.version>1.16.6</micrometer.version>
     <resilience4j.version>2.4.0</resilience4j.version>
+    <rocketmq.version>5.2.2</rocketmq.version>
     <junit-jupiter.version>5.9.1</junit-jupiter.version>
     <protobuf.version>4.31.1</protobuf.version>
     <jackson.version>2.21.1</jackson.version>
@@ -85,6 +87,11 @@
       <dependency>
         <groupId>com.github.moxib</groupId>
         <artifactId>pomelo-llm</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.moxib</groupId>
+        <artifactId>pomelo-mq</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
@@ -153,6 +160,11 @@
         <groupId>io.github.resilience4j</groupId>
         <artifactId>resilience4j-micrometer</artifactId>
         <version>${resilience4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.rocketmq</groupId>
+        <artifactId>rocketmq-client-java</artifactId>
+        <version>${rocketmq.version}</version>
       </dependency>
 
       <!-- Test -->

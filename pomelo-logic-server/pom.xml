@@ -23,6 +23,11 @@
       <groupId>com.github.moxib</groupId>
       <artifactId>pomelo-llm</artifactId>
     </dependency>
+    <!-- 可选异步消息传输层（默认 EventBus，可按 mq.type=rocketmq 切换 RocketMQ 5.x） -->
+    <dependency>
+      <groupId>com.github.moxib</groupId>
+      <artifactId>pomelo-mq</artifactId>
+    </dependency>
     <dependency>
       <groupId>com.github.moxib</groupId>
       <artifactId>pomelo-seqsvr-client</artifactId>

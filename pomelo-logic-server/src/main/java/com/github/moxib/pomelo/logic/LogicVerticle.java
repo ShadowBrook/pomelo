@@ -22,6 +22,7 @@ import com.github.moxib.pomelo.logic.media.MinioMediaUrlSigner;
 import com.github.moxib.pomelo.logic.media.UploadService;
 import com.github.moxib.pomelo.logic.profile.ProfileService;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
+import com.github.moxib.pomelo.mq.MqTransport;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.seqsvr.client.SeqClientService;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
@@ -75,9 +76,17 @@ public class LogicVerticle extends VerticleBase {
   private StreamService streamService;
 
   private final SnowflakeIdGenerator snowflake;
+  private final MqTransport mqTransport;
+  private final String groupPushTopic;
 
   public LogicVerticle(SnowflakeIdGenerator snowflake) {
+    this(snowflake, null, null);
+  }
+
+  public LogicVerticle(SnowflakeIdGenerator snowflake, MqTransport mqTransport, String groupPushTopic) {
     this.snowflake = snowflake;
+    this.mqTransport = mqTransport;
+    this.groupPushTopic = groupPushTopic;
   }
 
   @Override
@@ -93,7 +102,7 @@ public class LogicVerticle extends VerticleBase {
         var messageRepo = new PgMessageRepository(vertx);
         var seqClient = new SeqClientService(vertx);
 
-        PushRouter pushRouter = new PushRouter(vertx);
+        PushRouter pushRouter = new PushRouter(vertx, mqTransport, groupPushTopic);
 
         var presigner = new ReloadableObjectPresigner(dynamicConfig.buildPresigner());
         var mediaUrlSigner = new MinioMediaUrlSigner(presigner);

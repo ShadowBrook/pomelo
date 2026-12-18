@@ -1,5 +1,8 @@
 package com.github.moxib.pomelo.logic.shared;
 
+import com.github.moxib.pomelo.mq.MqConfig;
+import com.github.moxib.pomelo.mq.MqMessage;
+import com.github.moxib.pomelo.mq.MqTransport;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.routing.PushCodec;
@@ -34,15 +37,27 @@ public class PushRouter {
 
   private final Vertx vertx;
   private final SessionRouteTable routeTable;
+  private final MqTransport mqTransport;
+  private final String groupPushTopic;
 
   public PushRouter(Vertx vertx) {
-    this(vertx, new SessionRouteTable(vertx));
+    this(vertx, new SessionRouteTable(vertx), null, null);
+  }
+
+  public PushRouter(Vertx vertx, MqTransport mqTransport, String groupPushTopic) {
+    this(vertx, new SessionRouteTable(vertx), mqTransport, groupPushTopic);
   }
 
   /** 显式注入路由表（供测试使用） */
   PushRouter(Vertx vertx, SessionRouteTable routeTable) {
+    this(vertx, routeTable, null, null);
+  }
+
+  PushRouter(Vertx vertx, SessionRouteTable routeTable, MqTransport mqTransport, String groupPushTopic) {
     this.vertx = vertx;
     this.routeTable = routeTable;
+    this.mqTransport = mqTransport;
+    this.groupPushTopic = groupPushTopic;
   }
 
   /**
@@ -76,30 +91,58 @@ public class PushRouter {
   }
 
   /**
-   * 批量推送（群聊/广播扇出用）：同一份 Protobuf body 在集群模式下按目标 Gateway 节点聚合，
-   * 每个存活 Gateway 仅发送 1 个批量 EventBus 包（单目标仍走普通单帧）；
-   * 单进程模式回退逐条 {@link #push(PushEnvelope)} 以保持兼容。
+   * 批量推送（群聊/广播扇出用）：
+   * <ul>
+   *   <li>默认 {@code mq.type=eventbus}：直接调用 {@link #deliverBatchNow} 按 Gateway 节点聚合投递；</li>
+   *   <li>开启 {@code mq.type=rocketmq}：先异步发往 RocketMQ Topic 削峰，发布失败时降级直推。</li>
+   * </ul>
    */
   public void pushBatch(Collection<String> targetUserIds, int cmd, byte[] body) {
     if (targetUserIds == null || targetUserIds.isEmpty()) {
       return;
     }
+    if (mqTransport != null
+      && mqTransport.type() == MqConfig.MqType.ROCKETMQ
+      && groupPushTopic != null
+      && !groupPushTopic.isBlank()) {
+      List<PushCodec.Target> targets = new ArrayList<>(targetUserIds.size());
+      for (String uid : targetUserIds) {
+        targets.add(new PushCodec.Target(uid, ""));
+      }
+      byte[] encoded = PushCodec.encodeBatch(cmd, body, System.currentTimeMillis(), targets).getBytes();
+      mqTransport.publish(MqMessage.of(groupPushTopic, "c2g", "", encoded))
+        .onFailure(e -> {
+          LOG.warn("RocketMQ 群推入队失败，降级直推 ({} 人): {}", targetUserIds.size(), e.getMessage());
+          deliverBatchNow(targetUserIds, cmd, body);
+        });
+      return;
+    }
+    deliverBatchNow(targetUserIds, cmd, body);
+  }
+
+  /**
+   * 立即执行批量路由解析与按 Gateway 节点聚合投递（供 EventBus 直推与 RocketMQ 消费端共用）。
+   */
+  public Future<Void> deliverBatchNow(Collection<String> targetUserIds, int cmd, byte[] body) {
+    if (targetUserIds == null || targetUserIds.isEmpty()) {
+      return Future.succeededFuture();
+    }
     if (!routeTable.isRoutingAvailable()) {
       for (String uid : targetUserIds) {
         push(new PushEnvelope(uid, cmd, body));
       }
-      return;
+      return Future.succeededFuture();
     }
     long sentAt = System.currentTimeMillis();
-    routeTable.resolveAllBatch(targetUserIds)
-      .onSuccess(userRoutes -> {
+    return routeTable.resolveAllBatch(targetUserIds)
+      .compose(userRoutes -> {
         int offlineCount = targetUserIds.size() - userRoutes.size();
         if (offlineCount > 0) {
           PomeloMetrics.counter("im.push.delivery.total", "mode", "dropped", "reason", "no_route")
             .increment(offlineCount);
         }
         if (userRoutes.isEmpty()) {
-          return;
+          return Future.succeededFuture();
         }
         Map<String, List<PushCodec.Target>> byNode = new HashMap<>();
         Set<String> uniqueNodes = new HashSet<>();
@@ -118,7 +161,7 @@ public class PushRouter {
         for (String nodeId : nodeList) {
           checks.add(routeTable.isNodeAlive(nodeId));
         }
-        Future.all(checks).onSuccess(cf -> {
+        return Future.all(checks).map(cf -> {
           for (int i = 0; i < nodeList.size(); i++) {
             String nodeId = nodeList.get(i);
             List<PushCodec.Target> targets = byNode.get(nodeId);
@@ -144,12 +187,14 @@ public class PushRouter {
               }
             }
           }
+          return (Void) null;
         });
       })
-      .onFailure(e -> {
+      .recover(e -> {
         LOG.warn("Batch route lookup failed for {} users, push dropped", targetUserIds.size(), e);
         PomeloMetrics.counter("im.push.delivery.total", "mode", "dropped", "reason", "lookup_failed")
           .increment(targetUserIds.size());
+        return Future.succeededFuture();
       });
   }
 

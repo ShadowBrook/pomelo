@@ -220,3 +220,20 @@ shutdown:
 routing:
   # Gateway 节点存活状态本地缓存 TTL（ms，<=0 禁用），避免每次推送都查询 Redis CM
   nodeLivenessCacheMs: 2000
+
+# 异步消息传输（中小规模保持默认 eventbus，零额外组件；大规模群推削峰切为 rocketmq）
+mq:
+  type: "eventbus"
+  rocketmq:
+    # RocketMQ 5.x Proxy gRPC 地址（逗号分隔支持多节点），例如 "127.0.0.1:8081"
+    endpoints: ""
+    groupPushTopic: "pomelo-group-push"
+    consumerGroup: "pomelo-push-consumer"
+    namespace: ""
+    accessKey: ""
+    secretKey: ""
+    requestTimeoutMs: 3000
+    maxAttempts: 2
+    pollBatchSize: 32
+    awaitDurationSec: 15
+    invisibleDurationSec: 30

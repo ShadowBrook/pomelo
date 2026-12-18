@@ -1,5 +1,8 @@
 package com.github.moxib.pomelo.logic.shared;
 
+import com.github.moxib.pomelo.mq.MqConfig;
+import com.github.moxib.pomelo.mq.MqMessage;
+import com.github.moxib.pomelo.mq.MqTransport;
 import com.github.moxib.pomelo.routing.PushCodec;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
@@ -16,6 +19,8 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -102,5 +107,64 @@ class PushRouterBatchTest {
     assertEquals("web", singleB.getTargetPlatform());
 
     assertEquals(List.of("u4:web@gw-dead"), unregistered);
+  }
+
+  @Test
+  void routesBatchThroughRocketMqAndFallsBackOnFailure() throws Exception {
+    List<MqMessage> published = new CopyOnWriteArrayList<>();
+    AtomicBoolean shouldFail = new AtomicBoolean(false);
+    MqTransport fakeMq = new MqTransport() {
+      @Override
+      public MqConfig.MqType type() {
+        return MqConfig.MqType.ROCKETMQ;
+      }
+
+      @Override
+      public Future<Void> start() {
+        return Future.succeededFuture();
+      }
+
+      @Override
+      public Future<Void> publish(MqMessage message) {
+        if (shouldFail.get()) {
+          return Future.failedFuture("broker unavailable");
+        }
+        published.add(message);
+        return Future.succeededFuture();
+      }
+
+      @Override
+      public Future<Void> subscribe(String topic, String tag, Function<MqMessage, Future<Void>> handler) {
+        return Future.succeededFuture();
+      }
+
+      @Override
+      public Future<Void> close() {
+        return Future.succeededFuture();
+      }
+    };
+
+    List<PushEnvelope> directReceived = new CopyOnWriteArrayList<>();
+    CountDownLatch fallbackLatch = new CountDownLatch(2);
+    PushRouter router = new PushRouter(vertx, new SessionRouteTable(vertx), fakeMq, "pomelo-group-push") {
+      @Override
+      public void push(PushEnvelope env) {
+        directReceived.add(env);
+        fallbackLatch.countDown();
+      }
+    };
+
+    // 正常入队 RocketMQ，不走直推
+    router.pushBatch(List.of("u1", "u2"), 0x32, new byte[]{9});
+    assertEquals(1, published.size());
+    assertEquals("pomelo-group-push", published.get(0).topic());
+    assertEquals("c2g", published.get(0).tag());
+    assertEquals(0, directReceived.size());
+
+    // 入队失败自动降级直推
+    shouldFail.set(true);
+    router.pushBatch(List.of("u1", "u2"), 0x32, new byte[]{9});
+    assertTrue(fallbackLatch.await(5, TimeUnit.SECONDS));
+    assertEquals(2, directReceived.size());
   }
 }
