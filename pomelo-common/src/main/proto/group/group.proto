@@ -41,7 +41,7 @@ message C2GNotify {
     int64 sender_id                  = 1;
     // 接受群 ID (Snowflake)
     int64 group_id                   = 2;
-    // 推送的消息内容
+    // 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
     im.common.MessageContent message = 3;
     // 群名称
     optional string name             = 4;
