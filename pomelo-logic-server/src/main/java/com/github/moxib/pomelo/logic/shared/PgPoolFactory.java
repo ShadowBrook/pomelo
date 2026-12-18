@@ -2,8 +2,11 @@ package com.github.moxib.pomelo.logic.shared;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
 import io.vertx.core.Vertx;
+import io.vertx.core.net.ClientSSLOptions;
+import io.vertx.core.net.PemTrustOptions;
 import io.vertx.pgclient.PgBuilder;
 import io.vertx.pgclient.PgConnectOptions;
+import io.vertx.pgclient.SslMode;
 import io.vertx.sqlclient.Pool;
 import io.vertx.sqlclient.PoolOptions;
 import org.slf4j.Logger;
@@ -63,6 +66,19 @@ public final class PgPoolFactory {
       .setDatabase(ConfigHolder.getString(prefix + ".database", ConfigHolder.getString("database.database", "pomelo_db")))
       .setUser(ConfigHolder.getString(prefix + ".user", ConfigHolder.getString("database.user", "pomelo")))
       .setPassword(ConfigHolder.getString(prefix + ".password", ConfigHolder.getString("database.password", "pomelo123")));
+    if (ConfigHolder.getBoolean(prefix + ".ssl.enabled", ConfigHolder.getBoolean("database.ssl.enabled", false))) {
+      String mode = ConfigHolder.getString(prefix + ".ssl.mode", ConfigHolder.getString("database.ssl.mode", "VERIFY_CA"));
+      opts.setSslMode(SslMode.of(mode.trim()));
+      ClientSSLOptions sslOptions = new ClientSSLOptions();
+      String trustPath = ConfigHolder.getString(prefix + ".ssl.trustPath", ConfigHolder.getString("database.ssl.trustPath", ""));
+      if (trustPath != null && !trustPath.isBlank()) {
+        sslOptions.setTrustOptions(new PemTrustOptions().addCertPath(trustPath.trim()));
+      }
+      if (ConfigHolder.getBoolean(prefix + ".ssl.trustAll", ConfigHolder.getBoolean("database.ssl.trustAll", false))) {
+        sslOptions.setTrustAll(true);
+      }
+      opts.setSslOptions(sslOptions);
+    }
     PoolOptions poolOptions = new PoolOptions()
       .setMaxSize(ConfigHolder.getInt(prefix + ".pool.maxSize", ConfigHolder.getInt("database.pool.maxSize", 10)))
       .setMaxWaitQueueSize(ConfigHolder.getInt(prefix + ".pool.maxWaitQueueSize", ConfigHolder.getInt("database.pool.maxWaitQueueSize", 50)))

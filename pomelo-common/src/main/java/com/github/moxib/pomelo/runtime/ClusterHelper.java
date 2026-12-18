@@ -9,6 +9,8 @@ import io.vertx.core.VertxBuilder;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.eventbus.EventBusOptions;
 import io.vertx.core.json.JsonObject;
+import io.vertx.core.net.PemKeyCertOptions;
+import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.spi.VertxMetricsFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -124,6 +126,22 @@ public final class ClusterHelper {
     int publicPort = ConfigHolder.getInt("cluster.publicPort", 0);
     if (publicPort > 0) {
       ebOptions.setClusterPublicPort(publicPort);
+    }
+    if (ConfigHolder.getBoolean("cluster.tls.enabled", false)) {
+      ebOptions.setSsl(true);
+      String certPath = ConfigHolder.getString("cluster.tls.certPath", "");
+      String keyPath = ConfigHolder.getString("cluster.tls.keyPath", "");
+      if (certPath != null && !certPath.isBlank() && keyPath != null && !keyPath.isBlank()) {
+        ebOptions.setKeyCertOptions(new PemKeyCertOptions().setCertPath(certPath.trim()).setKeyPath(keyPath.trim()));
+      }
+      String trustPath = ConfigHolder.getString("cluster.tls.trustPath", "");
+      if (trustPath != null && !trustPath.isBlank()) {
+        ebOptions.setTrustOptions(new PemTrustOptions().addCertPath(trustPath.trim()));
+      }
+      if (ConfigHolder.getBoolean("cluster.tls.trustAll", false)) {
+        ebOptions.setTrustAll(true);
+      }
+      LOG.info("EventBus 集群内网 TLS 已启用");
     }
     options.setEventBusOptions(ebOptions);
 

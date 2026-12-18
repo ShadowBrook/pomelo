@@ -6,6 +6,7 @@ import io.github.shadowbrook.RedisClusterManager;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
+import io.vertx.core.json.JsonObject;
 import io.vertx.core.shareddata.AsyncMap;
 import io.vertx.core.spi.cluster.NodeInfo;
 import org.slf4j.Logger;
@@ -36,6 +37,7 @@ public class SessionRouteTable {
   private static final Logger LOG = LoggerFactory.getLogger(SessionRouteTable.class);
 
   private static final String MAP_NAME = "__pomelo.session-routes";
+  private static final int MAX_CAS_RETRIES = 8;
 
   /** 已知端型槽位（AUTH_REQ.platform，小写）。resolveAll 按此枚举扇出。 */
   public static final String PLATFORM_WEB = "web";
@@ -142,20 +144,45 @@ public class SessionRouteTable {
   // ---- 路由条目 ----
 
   /**
-   * 用户端型上线：写入路由条目（无 TTL，运行期零续期写）。
-   * 节点存活由 CM 的 nodeInfo 目录管理（见 {@link #isNodeAlive}）；
-   * 崩溃节点的残留路由由 PushRouter 发现死节点时惰性清理，或用户重连后覆盖。
+   * 用户端型上线：单用户全部端型合并为一条 JSON 记录（key = userId），
+   * 通过 putIfAbsent / replaceIfPresent CAS 更新，保证多端并发上线不互相覆盖，
+   * 且 {@link #resolveAll(String)} 只需 1 次 RTT（原为 4 次）。
    */
   public Future<Void> register(String userId, String platform) {
-    if (!vertx.isClustered()) {
+    if (!vertx.isClustered() || userId == null) {
       return Future.succeededFuture();
     }
-    String key = routeKey(userId, platform);
-    return getMap().compose(m -> {
-      Future<Void> f = m.put(key, nodeId);
-      f.onSuccess(v -> LOG.debug("Route registered: {} → {}", key, nodeId));
-      f.onFailure(e -> LOG.warn("Failed to register route: {} → {}", key, nodeId, e));
-      return f;
+    String normalized = normalizePlatform(platform);
+    return getMap().compose(m -> registerWithCas(m, userId, normalized, 0))
+      .onSuccess(v -> LOG.debug("Route registered: {}:{} → {}", userId, normalized, nodeId))
+      .onFailure(e -> LOG.warn("Failed to register route: {}:{} → {}", userId, normalized, nodeId, e));
+  }
+
+  private Future<Void> registerWithCas(AsyncMap<String, String> m, String userId, String platform, int attempt) {
+    return m.get(userId).compose(raw -> {
+      JsonObject routes = parseRoutesJson(raw);
+      routes.put(platform, nodeId);
+      String updated = routes.encode();
+      if (raw == null) {
+        return m.putIfAbsent(userId, updated).compose(prev -> {
+          if (prev == null) {
+            return Future.succeededFuture();
+          }
+          if (attempt + 1 < MAX_CAS_RETRIES) {
+            return registerWithCas(m, userId, platform, attempt + 1);
+          }
+          return m.put(userId, updated);
+        });
+      }
+      return m.replaceIfPresent(userId, raw, updated).compose(replaced -> {
+        if (Boolean.TRUE.equals(replaced)) {
+          return Future.succeededFuture();
+        }
+        if (attempt + 1 < MAX_CAS_RETRIES) {
+          return registerWithCas(m, userId, platform, attempt + 1);
+        }
+        return m.put(userId, updated);
+      });
     });
   }
 
@@ -176,11 +203,34 @@ public class SessionRouteTable {
     if (!vertx.isClustered() || userId == null) {
       return Future.succeededFuture();
     }
-    String key = routeKey(userId, platform);
-    return getMap()
-      .compose(m -> m.removeIfPresent(key, expectedNodeId).map(v -> (Void) null))
-      .onSuccess(v -> LOG.debug("Route removed (if owned): {} → {}", key, expectedNodeId))
-      .onFailure(e -> LOG.warn("Failed to remove route: {} → {}", key, expectedNodeId, e));
+    String normalized = normalizePlatform(platform);
+    return getMap().compose(m -> unregisterWithCas(m, userId, normalized, expectedNodeId, 0))
+      .onSuccess(v -> LOG.debug("Route removed (if owned): {}:{} → {}", userId, normalized, expectedNodeId))
+      .onFailure(e -> LOG.warn("Failed to remove route: {}:{} → {}", userId, normalized, expectedNodeId, e));
+  }
+
+  private Future<Void> unregisterWithCas(AsyncMap<String, String> m, String userId,
+                                         String platform, String expectedNodeId, int attempt) {
+    return m.get(userId).compose(raw -> {
+      if (raw == null) {
+        return Future.succeededFuture();
+      }
+      JsonObject routes = parseRoutesJson(raw);
+      String current = routes.getString(platform);
+      if (!Objects.equals(current, expectedNodeId)) {
+        return Future.succeededFuture();
+      }
+      routes.remove(platform);
+      Future<Boolean> op = routes.isEmpty()
+        ? m.removeIfPresent(userId, raw)
+        : m.replaceIfPresent(userId, raw, routes.encode());
+      return op.compose(done -> {
+        if (Boolean.TRUE.equals(done) || attempt + 1 >= MAX_CAS_RETRIES) {
+          return Future.succeededFuture();
+        }
+        return unregisterWithCas(m, userId, platform, expectedNodeId, attempt + 1);
+      });
+    });
   }
 
   /**
@@ -191,29 +241,42 @@ public class SessionRouteTable {
     if (!vertx.isClustered() || userId == null) {
       return Future.succeededFuture(null);
     }
-    return getMap().compose(m -> m.get(routeKey(userId, platform)));
+    String normalized = normalizePlatform(platform);
+    return resolveAll(userId).map(routes -> routes.get(normalized));
   }
 
   /**
-   * 查询用户全部端型的路由（推送扇出用）。
+   * 查询用户全部端型的路由（单次 RTT 读取用户聚合条目）。
    * @return platform → nodeId（仅含实际存在的条目）
    */
   public Future<Map<String, String>> resolveAll(String userId) {
     if (!vertx.isClustered() || userId == null) {
       return Future.succeededFuture(Map.of());
     }
-    return getMap().compose(m ->
-      Future.all(PLATFORMS.stream().map(p -> m.get(routeKey(userId, p))).toList())
-        .map(v -> {
-          Map<String, String> routes = new HashMap<>();
-          for (int i = 0; i < PLATFORMS.size(); i++) {
-            String node = v.<String>resultAt(i);
-            if (node != null && !node.isEmpty()) {
-              routes.put(PLATFORMS.get(i), node);
-            }
-          }
-          return routes;
-        }));
+    return getMap().compose(m -> m.get(userId)).map(raw -> {
+      if (raw == null || raw.isEmpty()) {
+        return Map.of();
+      }
+      JsonObject obj = parseRoutesJson(raw);
+      Map<String, String> routes = new HashMap<>(obj.size());
+      for (Map.Entry<String, Object> entry : obj) {
+        if (entry.getValue() instanceof String node && !node.isEmpty()) {
+          routes.put(entry.getKey(), node);
+        }
+      }
+      return routes;
+    });
+  }
+
+  private static JsonObject parseRoutesJson(String raw) {
+    if (raw == null || raw.isEmpty()) {
+      return new JsonObject();
+    }
+    try {
+      return new JsonObject(raw);
+    } catch (Exception e) {
+      return new JsonObject();
+    }
   }
 
   /**

@@ -51,4 +51,7 @@ message C2GNotify {
     optional int64 message_id        = 6;
     // 客户端消息 ID (多端回推时与本地乐观气泡按此合并去重)
     optional int64 client_msg_id     = 7;
+    // 超大群读扩散标记：true 时仅携带 group_id/seq/message_id/sender_id 等轻量信令，
+    // 不含正文与签名链接，客户端收到后按需调用 CMD_GROUP_PULL_MSG_REQ 拉取完整消息
+    optional bool sync_only          = 8;
 }

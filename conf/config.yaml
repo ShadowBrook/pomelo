@@ -30,6 +30,13 @@ gateway:
   # 单节点最大接入连接数与单 IP 并发连接数上限（<=0 表示不限制）
   maxConnections: 100000
   maxConnectionsPerIp: 500
+  # 单用户 / 单 IP 上行消息速率限制（条/秒，心跳豁免，<=0 表示不限制）
+  rateLimit:
+    messagesPerSecond: 60
+  # 优雅停机分批随机抖动断开参数（防止十万级连接同时重连引发风暴）
+  shutdown:
+    batchSize: 500
+    maxJitterMs: 2000
 
 redis:
   # 部署模式：STANDALONE / SENTINEL / CLUSTER；SENTINEL 或 CLUSTER 支持逗号分隔多个 uri
@@ -55,6 +62,12 @@ database:
   # 可选只读副本（host 为空时自动回退主库，历史拉取与昵称查询走只读副本）
   read:
     host: ""
+  # 可选 PostgreSQL TLS（生产开启时建议配合 trustPath 与 VERIFY_CA/VERIFY_FULL）
+  ssl:
+    enabled: false
+    mode: "VERIFY_CA"
+    trustPath: ""
+    trustAll: false
 
 snowflake:
   # 仅在 workerId 无法从环境变量/Redis 租约解析时使用，且必须显式打开 allowStaticWorkerId；
@@ -216,10 +229,31 @@ shutdown:
   drainDelayMs: 3000
   closeTimeoutMs: 15000
 
+# 认证接口限流（多实例部署可设为 true 使用 Redis 分布式限流，Redis 异常时自动降级本机）
+auth:
+  rateLimit:
+    distributed: false
+
+# 集群 EventBus 内网通信配置（跨宿主机/K8s 可配置公网/Pod IP 与 TLS）
+cluster:
+  publicHost: ""
+  publicPort: 0
+  tls:
+    enabled: false
+    certPath: ""
+    keyPath: ""
+    trustPath: ""
+    trustAll: false
+
 # 集群路由配置
 routing:
   # Gateway 节点存活状态本地缓存 TTL（ms，<=0 禁用），避免每次推送都查询 Redis CM
   nodeLivenessCacheMs: 2000
+
+# 群聊推送配置
+group:
+  # 超过该人数的群转为轻量同步信令（sync_only=true，由客户端按需拉取，<=0 始终全量推）
+  largePushThreshold: 500
 
 # 异步消息传输（中小规模保持默认 eventbus，零额外组件；大规模群推削峰切为 rocketmq）
 mq:

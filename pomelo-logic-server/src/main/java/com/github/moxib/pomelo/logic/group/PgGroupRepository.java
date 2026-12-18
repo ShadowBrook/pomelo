@@ -177,9 +177,15 @@ public class PgGroupRepository implements GroupRepository {
     """;
 
   private final Pool pool;
+  private final Pool readPool;
 
   public PgGroupRepository(Vertx vertx) {
-    this.pool = PgPoolFactory.get(vertx);
+    this(PgPoolFactory.get(vertx), PgPoolFactory.read(vertx));
+  }
+
+  PgGroupRepository(Pool pool, Pool readPool) {
+    this.pool = pool;
+    this.readPool = readPool != null ? readPool : pool;
   }
 
   @Override
@@ -195,14 +201,14 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<GroupInfo> findById(long id) {
-    return pool.preparedQuery(FIND_GROUP_SQL)
+    return readPool.preparedQuery(FIND_GROUP_SQL)
       .execute(Tuple.of(id))
       .map(rows -> rows.size() == 0 ? null : rowToGroupInfo(rows.iterator().next()));
   }
 
   @Override
   public Future<List<GroupInfo>> findGroupsByUserId(long userId) {
-    return pool.preparedQuery(FIND_GROUPS_BY_USER_SQL)
+    return readPool.preparedQuery(FIND_GROUPS_BY_USER_SQL)
       .execute(Tuple.of(userId))
       .map(rows -> {
         List<GroupInfo> list = new ArrayList<>();
@@ -213,7 +219,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<List<GroupMemberRecord>> findMembers(long groupId) {
-    return pool.preparedQuery(FIND_MEMBERS_SQL)
+    return readPool.preparedQuery(FIND_MEMBERS_SQL)
       .execute(Tuple.of(groupId))
       .map(rows -> {
         List<GroupMemberRecord> list = new ArrayList<>();
@@ -234,7 +240,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<List<Long>> findMemberIds(long groupId) {
-    return pool.preparedQuery(FIND_MEMBER_IDS_SQL)
+    return readPool.preparedQuery(FIND_MEMBER_IDS_SQL)
       .execute(Tuple.of(groupId))
       .map(rows -> {
         List<Long> ids = new ArrayList<>(rows.size());
@@ -266,7 +272,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<Boolean> userExists(long userId) {
-    return pool.preparedQuery(USER_EXISTS_SQL)
+    return readPool.preparedQuery(USER_EXISTS_SQL)
       .execute(Tuple.of(userId))
       .map(rows -> rows.size() > 0);
   }
@@ -343,7 +349,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<Boolean> isFriend(long userId1, long userId2) {
-    return pool.preparedQuery(IS_FRIEND_SQL)
+    return readPool.preparedQuery(IS_FRIEND_SQL)
       .execute(Tuple.of(userId1, userId2))
       .map(rows -> rows.size() > 0);
   }
@@ -396,7 +402,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<Map<Long, Long>> findMemberReadStates(long groupId) {
-    return pool.preparedQuery(FIND_MEMBER_READ_STATES_SQL)
+    return readPool.preparedQuery(FIND_MEMBER_READ_STATES_SQL)
       .execute(Tuple.of(groupId))
       .map(rows -> {
         Map<Long, Long> out = new HashMap<>();
@@ -409,7 +415,7 @@ public class PgGroupRepository implements GroupRepository {
 
   @Override
   public Future<List<GroupMsgReader>> findMsgReaders(long groupId, long seq) {
-    return pool.preparedQuery(FIND_MSG_READERS_SQL)
+    return readPool.preparedQuery(FIND_MSG_READERS_SQL)
       .execute(Tuple.of(groupId, seq))
       .map(rows -> {
         List<GroupMsgReader> list = new ArrayList<>();
@@ -426,7 +432,9 @@ public class PgGroupRepository implements GroupRepository {
   @Override
   public Future<List<GroupMsgWithSender>> pullMessages(long groupId, long cursor, int limit, boolean backward) {
     String sql = backward ? PULL_MSG_BACKWARD_SQL : PULL_MSG_FORWARD_SQL;
-    return pool.preparedQuery(sql)
+    // 历史向后翻页走只读副本；向前增量同步保留主库避免主从延迟漏拉最新消息
+    Pool target = backward ? readPool : pool;
+    return target.preparedQuery(sql)
       .execute(Tuple.of(groupId, cursor, limit))
       .map(rows -> {
         List<GroupMsgWithSender> list = new ArrayList<>();

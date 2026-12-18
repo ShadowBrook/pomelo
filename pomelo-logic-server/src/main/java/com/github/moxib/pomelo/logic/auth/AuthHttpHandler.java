@@ -3,6 +3,7 @@ package com.github.moxib.pomelo.logic.auth;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.moxib.pomelo.common.ClientIpUtil;
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.security.JwtTokenParser;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.shared.RedisFactory;
@@ -57,6 +58,15 @@ public class AuthHttpHandler {
     VertxRateLimiter.nonBlockingConfig(AUTH_RATE_LIMIT_MAX, AUTH_RATE_LIMIT_WINDOW);
   private static final Counter AUTH_RATE_LIMIT_REJECTED =
     PomeloMetrics.counter("pomelo.http.auth.ratelimit.rejected");
+
+  private static final String AUTH_RATE_LIMIT_PREFIX = "ratelimit:auth:";
+  private static final String AUTH_RATE_LIMIT_LUA = """
+    local count = redis.call('INCR', KEYS[1])
+    if count == 1 then
+      redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+    return count
+    """;
 
   public static final String CONSUME_RESET_CODE_LUA = """
     local stored = redis.call('GET', KEYS[1])
@@ -434,6 +444,36 @@ public class AuthHttpHandler {
 
   private void withRateLimit(RoutingContext ctx, Handler<RoutingContext> delegate) {
     String ip = ClientIpUtil.resolve(ctx.request());
+    if (vertx != null && ConfigHolder.getBoolean("auth.rateLimit.distributed", false)) {
+      checkDistributedRateLimit(ip).onComplete(ar -> {
+        if (ar.succeeded()) {
+          if (Boolean.TRUE.equals(ar.result())) {
+            invokeAuthDelegate(ctx, ip, delegate);
+          } else {
+            AUTH_RATE_LIMIT_REJECTED.increment();
+            fail(ctx, 429, "请求过于频繁，请稍后再试");
+          }
+          return;
+        }
+        // Redis 不可用时降级为本机 Caffeine 限流，避免阻塞正常登录
+        LOG.debug("分布式认证限流降级本机 ip={}: {}", ip, ar.cause().getMessage());
+        applyLocalRateLimit(ctx, ip, delegate);
+      });
+      return;
+    }
+    applyLocalRateLimit(ctx, ip, delegate);
+  }
+
+  private Future<Boolean> checkDistributedRateLimit(String ip) {
+    Request req = Request.cmd(Command.EVAL)
+      .arg(AUTH_RATE_LIMIT_LUA)
+      .arg("1")
+      .arg(AUTH_RATE_LIMIT_PREFIX + ip)
+      .arg(Long.toString(AUTH_RATE_LIMIT_WINDOW.toMillis()));
+    return redis().send(req).map(resp -> resp != null && resp.toLong() <= AUTH_RATE_LIMIT_MAX);
+  }
+
+  private void applyLocalRateLimit(RoutingContext ctx, String ip, Handler<RoutingContext> delegate) {
     RateLimiter limiter = rateLimiterForIp(ip);
     VertxRateLimiter.<Void>executeFuture(limiter, () -> {
       delegate.handle(ctx);
@@ -449,6 +489,17 @@ public class AuthHttpHandler {
         fail(ctx, 500, "服务器内部错误");
       }
     });
+  }
+
+  private void invokeAuthDelegate(RoutingContext ctx, String ip, Handler<RoutingContext> delegate) {
+    try {
+      delegate.handle(ctx);
+    } catch (Exception err) {
+      LOG.error("认证请求处理异常 ip={}", ip, err);
+      if (!ctx.response().ended()) {
+        fail(ctx, 500, "服务器内部错误");
+      }
+    }
   }
 
   private RateLimiter rateLimiterForIp(String ip) {

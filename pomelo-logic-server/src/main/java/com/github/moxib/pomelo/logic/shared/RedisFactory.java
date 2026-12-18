@@ -43,6 +43,9 @@ public final class RedisFactory {
     if (options.getType() == RedisClientType.SENTINEL) {
       options.setMasterName(masterName).setRole(RedisRole.MASTER);
     }
+    if (ConfigHolder.getBoolean("redis.ssl.trustAll", false)) {
+      options.getNetClientOptions().setTrustAll(true);
+    }
     if (rawUri != null && !rawUri.isBlank()) {
       for (String part : rawUri.split(",")) {
         String trimmed = part.trim();

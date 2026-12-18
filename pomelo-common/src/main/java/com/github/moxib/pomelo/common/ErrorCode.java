@@ -11,6 +11,7 @@ public enum ErrorCode {
   UNAUTHORIZED(401, "未认证或未登录"),
   NOT_FOUND(404, "资源不存在"),
   CONFLICT(409, "冲突或重复操作"),
+  RATE_LIMITED(429, "请求过于频繁，请稍后再试"),
   INTERNAL_ERROR(500, "服务器内部错误"),
   NOT_IMPLEMENTED(501, "功能尚未实现"),
   UNKNOWN_CMD(1001, "未知命令"),

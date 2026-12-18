@@ -1,9 +1,13 @@
 package com.github.moxib.pomelo.gateway.handler;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.moxib.pomelo.codec.ProtobufCodec;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.resilience.VertxRateLimiter;
+import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.security.JwtTokenParser;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
@@ -12,7 +16,10 @@ import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.auth.AuthProto;
 import com.github.moxib.pomelo.proto.common.CommonProto;
 import com.github.moxib.pomelo.proto.ctrl.CtrlProto;
+import io.github.resilience4j.ratelimiter.RateLimiter;
+import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.eventbus.DeliveryOptions;
@@ -21,10 +28,12 @@ import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -49,6 +58,10 @@ public class MessageDispatcher {
   private final JwtTokenParser jwtParser;
   private final long heartbeatTimeoutMs;
   private final long dispatchTimeoutMs;
+  private final int shutdownBatchSize;
+  private final long shutdownMaxJitterMs;
+  private final RateLimiterConfig msgRateLimitConfig;
+  private final Cache<String, RateLimiter> msgRateLimiters;
   private final List<MessageConsumer<?>> consumers = new ArrayList<>();
   // TCP/WS Verticle 共享同一 Dispatcher 时 stop() 会被调用两次，需幂等
   private final AtomicBoolean stopped = new AtomicBoolean(false);
@@ -64,6 +77,19 @@ public class MessageDispatcher {
     this.routeTable = new SessionRouteTable(vertx);
     this.heartbeatTimeoutMs = heartbeatTimeoutMs;
     this.dispatchTimeoutMs = dispatchTimeoutMs > 0 ? dispatchTimeoutMs : DEFAULT_DISPATCH_TIMEOUT_MS;
+    this.shutdownBatchSize = Math.max(1, ConfigHolder.getInt("gateway.shutdown.batchSize", 500));
+    this.shutdownMaxJitterMs = ConfigHolder.getLong("gateway.shutdown.maxJitterMs", 2_000L);
+    int maxMsgsPerSec = ConfigHolder.getInt("gateway.rateLimit.messagesPerSecond", 60);
+    if (maxMsgsPerSec > 0) {
+      this.msgRateLimitConfig = VertxRateLimiter.nonBlockingConfig(maxMsgsPerSec, Duration.ofSeconds(1));
+      this.msgRateLimiters = Caffeine.newBuilder()
+        .maximumSize(200_000)
+        .expireAfterAccess(Duration.ofMinutes(5))
+        .build();
+    } else {
+      this.msgRateLimitConfig = null;
+      this.msgRateLimiters = null;
+    }
     // AUTH_REQ token 验签解析（与 logic TokenService 复用同一 JwtTokenParser）
     this.jwtParser = new JwtTokenParser(vertx);
     String nodeId = routeTable.getNodeId();
@@ -89,22 +115,43 @@ public class MessageDispatcher {
   }
 
   /**
-   * 节点下线：注销 EventBus 消费者并清理本节点注册的 session 路由（按端型槽位）。
-   * 用户连接随节点关闭断开，重连到其他节点后由新节点重新注册；
-   * 节点存活标记由 cluster manager 的 nodeInfo 目录自行过期，无需在此清理。
+   * 节点下线：注销 EventBus 消费者、清理本节点注册的 session 路由，
+   * 并在优雅停机摘流阶段对存量连接按批次随机抖动断开，避免大规模重启触发重连风暴。
    */
   public Future<Void> stop() {
+    long jitterMs = GracefulShutdown.isDraining() ? shutdownMaxJitterMs : 0L;
+    return stop(jitterMs);
+  }
+
+  Future<Void> stop(long maxJitterMs) {
     if (!stopped.compareAndSet(false, true)) {
       return Future.succeededFuture();
     }
-    List<Future<?>> unregistrations = new ArrayList<>();
+    List<Future<?>> tasks = new ArrayList<>();
     for (MessageConsumer<?> consumer : consumers) {
-      unregistrations.add(consumer.unregister());
+      tasks.add(consumer.unregister());
     }
-    for (SessionRegistry.Session session : sessionRegistry.getOnlineSessions()) {
+    List<SessionRegistry.Session> online = new ArrayList<>(sessionRegistry.getOnlineSessions());
+    for (SessionRegistry.Session session : online) {
       routeTable.unregister(session.getUserId(), session.getPlatform());
     }
-    return Future.all(unregistrations).mapEmpty();
+    if (!online.isEmpty() && maxJitterMs > 0) {
+      LOG.info("优雅停机：开始分批断开 {} 条存量连接（batchSize={}, maxJitterMs={}）",
+        online.size(), shutdownBatchSize, maxJitterMs);
+      for (int i = 0; i < online.size(); i += shutdownBatchSize) {
+        List<SessionRegistry.Session> batch = online.subList(i, Math.min(online.size(), i + shutdownBatchSize));
+        long delayMs = ThreadLocalRandom.current().nextLong(1L, maxJitterMs + 1L);
+        Promise<Void> batchDone = Promise.promise();
+        tasks.add(batchDone.future());
+        vertx.setTimer(delayMs, id -> {
+          for (SessionRegistry.Session s : batch) {
+            s.connection.close();
+          }
+          batchDone.complete();
+        });
+      }
+    }
+    return Future.all(tasks).mapEmpty();
   }
 
   /** 构造 PONG 响应（心跳由 gateway 本地应答） */
@@ -237,6 +284,20 @@ public class MessageDispatcher {
     if (cmd == CMD_PING_VALUE) {
       connection.write(buildPong(message).encodeToWire());
       return;
+    }
+
+    // 单用户 / 单 IP 上行消息速率限制（心跳豁免）
+    if (msgRateLimiters != null) {
+      String limitKey = session != null
+        ? "u:" + session.getUserId()
+        : "ip:" + (connection.remoteAddress() != null ? connection.remoteAddress().hostAddress() : "unknown");
+      RateLimiter limiter = msgRateLimiters.get(limitKey, k -> RateLimiter.of("gw:" + k, msgRateLimitConfig));
+      if (!limiter.acquirePermission()) {
+        PomeloMetrics.counter("im.gateway.message.rate_limited.total").increment();
+        LOG.warn("上行消息触发限流: key={} cmd=0x{}", limitKey, Integer.toHexString(cmd));
+        sendErrorToClient(connection, message, ErrorCode.RATE_LIMITED, ErrorCode.RATE_LIMITED.getDefaultMessage());
+        return;
+      }
     }
 
     String address = cmdToAddress(cmd);

@@ -7,6 +7,7 @@ import com.github.moxib.pomelo.logic.shared.PushRouter;
 import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.chat.MessageRepository;
 import com.github.moxib.pomelo.logic.model.GroupMemberRecord;
@@ -32,12 +33,15 @@ public class C2GService {
 
   private static final Logger LOG = LoggerFactory.getLogger(C2GService.class);
 
+  private static final int DEFAULT_LARGE_GROUP_THRESHOLD = 500;
+
   private final PushRouter pushRouter;
   private final GroupRepository groupRepo;
   private final GroupMemberContextCache memberCtxCache;
   private final SeqClientService seqClient;
   private final SnowflakeIdGenerator snowflake;
   private final MediaUrlSigner mediaUrlSigner;
+  private final int largeGroupThreshold;
 
   public C2GService(Vertx vertx, PushRouter pushRouter, GroupRepository groupRepo,
                     SeqClientService seqClient, SnowflakeIdGenerator snowflake,
@@ -48,12 +52,20 @@ public class C2GService {
   public C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
                     SeqClientService seqClient, SnowflakeIdGenerator snowflake,
                     MediaUrlSigner mediaUrlSigner) {
+    this(pushRouter, groupRepo, memberCtxCache, seqClient, snowflake, mediaUrlSigner,
+      ConfigHolder.getInt("group.largePushThreshold", DEFAULT_LARGE_GROUP_THRESHOLD));
+  }
+
+  C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
+             SeqClientService seqClient, SnowflakeIdGenerator snowflake,
+             MediaUrlSigner mediaUrlSigner, int largeGroupThreshold) {
     this.pushRouter = pushRouter;
     this.groupRepo = groupRepo;
     this.memberCtxCache = memberCtxCache;
     this.seqClient = seqClient;
     this.snowflake = snowflake;
     this.mediaUrlSigner = mediaUrlSigner;
+    this.largeGroupThreshold = largeGroupThreshold;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -199,13 +211,34 @@ public class C2GService {
 
   private void pushToGroupMembers(GroupMsgContext ctx, long internalGroupId, long seq, long snowflakeId) {
     memberCtxCache.getMemberIds(internalGroupId).onSuccess(memberIds -> {
-      byte[] body = buildC2GNotifyBody(ctx, seq, snowflakeId);
+      boolean syncOnly = largeGroupThreshold > 0 && memberIds.size() > largeGroupThreshold;
+      byte[] body = syncOnly
+        ? buildC2GSyncSignalBody(ctx, seq, snowflakeId)
+        : buildC2GNotifyBody(ctx, seq, snowflakeId);
+      PomeloMetrics.counter("im.group.push.mode.total", "mode", syncOnly ? "sync_only" : "full").increment();
       // 发送者也在推送目标内（多端同步）：发送者的其余端靠 clientMsgId
       // 与乐观气泡合并去重，发起端不会出现重复气泡
       pushRouter.pushBatch(memberIds.stream().map(String::valueOf).toList(), CMD_C2G_NOTIFY_VALUE, body);
-      LOG.debug("C2GNotify 推送完成: groupId={} memberCount={} seq={}",
-        ctx.getGroupId(), memberIds.size(), seq);
+      LOG.debug("C2GNotify 推送完成: groupId={} memberCount={} seq={} syncOnly={}",
+        ctx.getGroupId(), memberIds.size(), seq, syncOnly);
     }).onFailure(e -> LOG.warn("获取群成员失败 groupId={}: {}", internalGroupId, e.getMessage()));
+  }
+
+  /**
+   * 超大群读扩散轻量信令：省略正文、扩展字段与媒体预签名 URL，
+   * 客户端收到 sync_only=true 后按需调用 CMD_GROUP_PULL_MSG_REQ 拉取完整消息。
+   */
+  static byte[] buildC2GSyncSignalBody(GroupMsgContext ctx, long seq, long snowflakeId) {
+    return GroupProto.C2GNotify.newBuilder()
+      .setSenderId(ctx.getSenderUserId())
+      .setGroupId(ctx.getGroupId())
+      .setName(ctx.getGroupName() != null ? ctx.getGroupName() : "")
+      .setSeq(seq)
+      .setMessageId(snowflakeId)
+      .setClientMsgId(ctx.getMessageId())
+      .setSyncOnly(true)
+      .build()
+      .toByteArray();
   }
 
   private byte[] buildC2GNotifyBody(GroupMsgContext ctx, long seq, long snowflakeId) {

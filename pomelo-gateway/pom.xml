@@ -37,6 +37,10 @@
       <groupId>io.vertx</groupId>
       <artifactId>vertx-web</artifactId>
     </dependency>
+    <dependency>
+      <groupId>com.github.ben-manes.caffeine</groupId>
+      <artifactId>caffeine</artifactId>
+    </dependency>
     <!-- AUTH_REQ token 验签解析（gateway 从 JWT 提取 userId/id/userName/nickname 注册 session） -->
     <dependency>
       <groupId>io.vertx</groupId>
