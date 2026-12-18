@@ -27,24 +27,19 @@ public class PgMessageRepository implements MessageRepository {
 
   private static final Logger LOG = LoggerFactory.getLogger(PgMessageRepository.class);
 
-  // RANGE(created_at) 分区表唯一约束必须含分区键，客户端重试会携带新的 created_at，
-  // 因此通过 im_message_c2c_dedup 在同一 CTE 内先占 (sender_id, client_msg_id) 去重键再落消息表。
+  // 幂等唯一键 uq_c2c_client_msg (sender_id, client_msg_id) 由分区键 sender_id 参与构成，
+  // 重试冲突时 DO NOTHING，rowCount=0 由调用方查回原消息
   private static final String SAVE_SQL = """
-    WITH dedup AS (
-      INSERT INTO im_message_c2c_dedup (sender_id, client_msg_id, message_id, created_at)
-      VALUES ($2, $10, $1, $9)
-      ON CONFLICT (sender_id, client_msg_id) DO NOTHING
-      RETURNING 1
-    )
     INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
-    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
-    FROM dedup
-    ON CONFLICT (id, created_at) DO NOTHING
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (sender_id, client_msg_id) DO NOTHING
     """;
 
   // 流式收尾幂等：finish 重试携带同一 stream_id（消息主键）与 client_msg_id，
-  // 同样通过 dedup CTE + ON CONFLICT DO NOTHING 保证任意唯一约束冲突都跳过。
-  private static final String SAVE_IDEMPOTENT_SQL = SAVE_SQL;
+  // 不指定冲突目标，任一唯一约束冲突都 DO NOTHING（rowCount=0 时调用方查回原消息）
+  private static final String SAVE_IDEMPOTENT_SQL = """
+    INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
+    """;
 
   private static final String BATCH_UPDATE_STATUS_SQL = """
     UPDATE im_message_c2c SET status = $1 WHERE id = ANY($2) AND recipient_id = $3 AND status < $1
@@ -75,13 +70,10 @@ public class PgMessageRepository implements MessageRepository {
     FROM im_message_c2c WHERE id = ANY($1) AND recipient_id = $2
     """;
 
-  // 先命中 im_message_c2c_dedup 主键并带上 created_at 条件，让 PG 直接裁剪到单个月分区
   private static final String FIND_BY_SENDER_AND_CLIENT_MSG_SQL = """
-    SELECT m.id, m.sender_id, m.recipient_id, m.conversation_id, m.msg_type, m.content, m.seq, m.status, m.created_at
-    FROM im_message_c2c_dedup d
-    JOIN im_message_c2c m ON m.id = d.message_id AND m.created_at = d.created_at
-    WHERE d.sender_id = $1 AND d.client_msg_id = $2
-    LIMIT 1
+    SELECT id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at
+    FROM im_message_c2c WHERE sender_id = $1 AND client_msg_id = $2
+    ORDER BY id DESC LIMIT 1
     """;
 
   // 过滤与排序使用同一组键（created_at, id）：同一毫秒内的消息靠 id 决胜回退，
