@@ -80,14 +80,20 @@ public class PgMessageRepository implements MessageRepository {
     """;
 
   private final Pool pool;
+  private final Pool readPool;
 
   public PgMessageRepository(Vertx vertx) {
-    this(PgPoolFactory.get(vertx));
+    this(PgPoolFactory.get(vertx), PgPoolFactory.read(vertx));
   }
 
   /** 供测试注入连接池 */
   PgMessageRepository(Pool pool) {
+    this(pool, pool);
+  }
+
+  PgMessageRepository(Pool pool, Pool readPool) {
     this.pool = pool;
+    this.readPool = readPool != null ? readPool : pool;
   }
 
   @Override
@@ -201,7 +207,7 @@ public class PgMessageRepository implements MessageRepository {
 
   @Override
   public Future<List<MessageRecord>> pullConversation(String conversationId, long beforeTime, long beforeId, int limit) {
-    return pool.preparedQuery(PULL_CONVERSATION_SQL)
+    return readPool.preparedQuery(PULL_CONVERSATION_SQL)
       .execute(Tuple.of(conversationId, beforeTime == 0 ? Long.MAX_VALUE : beforeTime, beforeId, limit))
       .map(rows -> {
         List<MessageRecord> list = new ArrayList<>();
@@ -216,7 +222,7 @@ public class PgMessageRepository implements MessageRepository {
       return Future.succeededFuture(Collections.emptyMap());
     }
     Long[] idArray = ids.stream().distinct().toArray(Long[]::new);
-    return pool.preparedQuery(FIND_USER_IDS_BY_IDS_SQL)
+    return readPool.preparedQuery(FIND_USER_IDS_BY_IDS_SQL)
       .execute(Tuple.tuple().addArrayOfLong(idArray))
       .map(rows -> {
         Map<Long, UserIdInfo> result = new HashMap<>();

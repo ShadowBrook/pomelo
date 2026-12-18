@@ -1,5 +1,6 @@
 package com.github.moxib.pomelo.routing;
 
+import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.runtime.ClusterHelper;
 import io.github.shadowbrook.RedisClusterManager;
 import io.vertx.core.Future;
@@ -10,11 +11,14 @@ import io.vertx.core.spi.cluster.NodeInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 用户端型 → Gateway 节点路由表（基于分布式 Map）。
@@ -43,9 +47,13 @@ public class SessionRouteTable {
   public static final List<String> PLATFORMS =
     List.of(PLATFORM_WEB, PLATFORM_ANDROID, PLATFORM_IOS, PLATFORM_UNKNOWN);
 
+  private record LivenessEntry(boolean alive, long expiresAtMs) {}
+
   private final Vertx vertx;
   private final RedisClusterManager clusterManager;
   private final String nodeId;
+  private final long nodeLivenessCacheMs;
+  private final ConcurrentHashMap<String, LivenessEntry> livenessCache = new ConcurrentHashMap<>();
   private volatile AsyncMap<String, String> map;
 
   /**
@@ -62,6 +70,7 @@ public class SessionRouteTable {
     this.clusterManager = clusterManager;
     String cmNodeId = clusterManager != null ? clusterManager.getNodeId() : null;
     this.nodeId = cmNodeId != null ? cmNodeId : UUID.randomUUID().toString();
+    this.nodeLivenessCacheMs = ConfigHolder.getLong("routing.nodeLivenessCacheMs", 2_000L);
   }
 
   /** 本 Gateway 节点 ID */
@@ -104,7 +113,8 @@ public class SessionRouteTable {
   // ---- 节点存活 ----
 
   /**
-   * 查询节点是否存活。直接查 cluster manager 的 nodeInfo 目录——CM 已按 TTL 心跳维护，
+   * 查询节点是否存活。带短 TTL 本地缓存（默认 2s，routing.nodeLivenessCacheMs），
+   * 避免每次推送都向 cluster manager 发起一次 Redis RTT。
    * 节点崩溃后条目过期即视为死亡。
    * @return 非集群模式、无 CM 或节点不在目录中时为 false
    */
@@ -112,10 +122,21 @@ public class SessionRouteTable {
     if (!vertx.isClustered() || clusterManager == null || nodeId == null) {
       return Future.succeededFuture(false);
     }
+    long now = System.currentTimeMillis();
+    if (nodeLivenessCacheMs > 0) {
+      LivenessEntry cached = livenessCache.get(nodeId);
+      if (cached != null && now < cached.expiresAtMs()) {
+        return Future.succeededFuture(cached.alive());
+      }
+    }
     Promise<NodeInfo> promise = Promise.promise();
     clusterManager.getNodeInfo(nodeId, promise);
     // 目录中没有该节点时 CM 以失败结束（Not a member of the cluster）
-    return promise.future().map(Objects::nonNull).otherwise(false);
+    return promise.future().map(Objects::nonNull).otherwise(false).onSuccess(alive -> {
+      if (nodeLivenessCacheMs > 0) {
+        livenessCache.put(nodeId, new LivenessEntry(alive, System.currentTimeMillis() + nodeLivenessCacheMs));
+      }
+    });
   }
 
   // ---- 路由条目 ----
@@ -193,5 +214,30 @@ public class SessionRouteTable {
           }
           return routes;
         }));
+  }
+
+  /**
+   * 批量查询多个用户的全部端型路由（群聊聚合推送用）。
+   * @return userId → (platform → nodeId)
+   */
+  public Future<Map<String, Map<String, String>>> resolveAllBatch(Collection<String> userIds) {
+    if (!isRoutingAvailable() || userIds == null || userIds.isEmpty()) {
+      return Future.succeededFuture(Map.of());
+    }
+    List<String> list = new ArrayList<>(userIds);
+    List<Future<Map<String, String>>> lookups = new ArrayList<>(list.size());
+    for (String uid : list) {
+      lookups.add(resolveAll(uid));
+    }
+    return Future.all(lookups).map(cf -> {
+      Map<String, Map<String, String>> result = new HashMap<>(list.size());
+      for (int i = 0; i < list.size(); i++) {
+        Map<String, String> routes = cf.resultAt(i);
+        if (routes != null && !routes.isEmpty()) {
+          result.put(list.get(i), routes);
+        }
+      }
+      return result;
+    });
   }
 }

@@ -7,6 +7,7 @@ import com.github.moxib.pomelo.gateway.handler.ConnectionLimiter;
 import com.github.moxib.pomelo.gateway.handler.MessageDispatcher;
 import com.github.moxib.pomelo.gateway.handler.SessionRegistry;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.Vertx;
@@ -43,12 +44,19 @@ public class GatewayMain extends VerticleBase {
         PomeloMetrics.gauge("im.connections", registry, SessionRegistry::size);
         PomeloMetrics.gauge("im.gateway.raw_connections", connectionLimiter, ConnectionLimiter::activeConnections);
         MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, heartbeatTimeoutMs);
+        int instances = resolveInstances(ConfigHolder.getInt("gateway.instances", 1));
+        DeploymentOptions opts = new DeploymentOptions().setInstances(instances);
+        LOG.info("部署 Gateway Verticle: instances={}", instances);
         return Future.all(
-          vertx.deployVerticle(new TcpGatewayVerticle(registry, dispatcher, connectionLimiter)),
-          vertx.deployVerticle(new WsGatewayVerticle(registry, dispatcher, connectionLimiter))
+          vertx.deployVerticle(() -> new TcpGatewayVerticle(registry, dispatcher, connectionLimiter), opts),
+          vertx.deployVerticle(() -> new WsGatewayVerticle(registry, dispatcher, connectionLimiter), opts)
         ).compose(v2 -> startMetricsServer());
       })
       .mapEmpty();
+  }
+
+  private static int resolveInstances(int configured) {
+    return configured <= 0 ? Runtime.getRuntime().availableProcessors() : configured;
   }
 
   /** Prometheus 指标端点（gateway.metrics.port，默认 10104；<=0 关闭） */

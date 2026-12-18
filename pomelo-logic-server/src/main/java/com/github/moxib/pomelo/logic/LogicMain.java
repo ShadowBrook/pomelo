@@ -5,8 +5,10 @@ import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.id.WorkerIdResolver;
+import com.github.moxib.pomelo.logic.shared.PgPoolFactory;
 import com.github.moxib.pomelo.logic.shared.RedisFactory;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import io.vertx.core.DeploymentOptions;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.Vertx;
@@ -34,13 +36,30 @@ public class LogicMain extends VerticleBase {
       .compose(v -> WorkerIdResolver.resolve(vertx))
       .compose(workerId -> {
         SnowflakeIdGenerator snowflake = new SnowflakeIdGenerator(workerId);
-        LOG.info("workerId 已解析: {}", workerId);
+        int logicInstances = resolveInstances(ConfigHolder.getInt("logic.instances", 1));
+        int apiInstances = resolveInstances(ConfigHolder.getInt("api.http.instances", 1));
+        LOG.info("workerId 已解析: {}, 部署实例数 logic={} api={}", workerId, logicInstances, apiInstances);
         return Future.all(
-          vertx.deployVerticle(new LogicVerticle(snowflake)),
-          vertx.deployVerticle(new ApiVerticle(snowflake))
+          vertx.deployVerticle(() -> new LogicVerticle(snowflake), new DeploymentOptions().setInstances(logicInstances)),
+          vertx.deployVerticle(() -> new ApiVerticle(snowflake), new DeploymentOptions().setInstances(apiInstances))
         );
       })
       .mapEmpty();
+  }
+
+  @Override
+  public Future<?> stop() {
+    // 共享连接池由主入口统一关闭，避免多实例 LogicVerticle 先停的实例提前关闭仍在使用的池
+    PgPoolFactory.close();
+    RedisFactory redis = RedisFactory.current();
+    if (redis != null) {
+      redis.close();
+    }
+    return Future.succeededFuture();
+  }
+
+  private static int resolveInstances(int configured) {
+    return configured <= 0 ? Runtime.getRuntime().availableProcessors() : configured;
   }
 
   public static void main(String[] args) {

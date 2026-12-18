@@ -118,14 +118,56 @@ public class MessageDispatcher {
       .build();
   }
 
-  /** 解析 push 并投递给本地连接的用户（EventBus 上 push 以 PushCodec Buffer 传输） */
+  /** 解析 push 并投递给本地连接的用户（支持单帧与同节点批量聚合帧） */
   private void deliverPush(Object msgBody) {
     if (!(msgBody instanceof Buffer buf)) {
       LOG.warn("Unknown push body type: {}", msgBody.getClass().getName());
       return;
     }
+    if (PushCodec.isBatch(buf)) {
+      PushCodec.BatchPush batch = PushCodec.decodeBatch(buf);
+      deliverBatch(batch);
+      return;
+    }
     PushEnvelope env = PushCodec.decode(buf);
     deliverToConnection(env);
+  }
+
+  private void deliverBatch(PushCodec.BatchPush batch) {
+    if (batch.targets().isEmpty()) {
+      return;
+    }
+    long sentAt = batch.sentAtEpochMs();
+    if (sentAt > 0) {
+      PomeloMetrics.histogramTimer("im.push.e2e.latency")
+        .record(System.currentTimeMillis() - sentAt, TimeUnit.MILLISECONDS);
+    }
+    // 批量帧共享同一份线协议编码字节，避免对每个目标重复 encodeToWire
+    Buffer wire = ImMessage.builder()
+      .magic(ImMessage.MAGIC_NUMBER)
+      .version(ImMessage.WIRE_PROTOCOL_VERSION)
+      .codecId((byte) 0)
+      .cmd(batch.cmd())
+      .messageId("")
+      .body(batch.body())
+      .build()
+      .encodeToWire();
+    for (PushCodec.Target target : batch.targets()) {
+      if (target.userId() == null) {
+        continue;
+      }
+      String platform = target.platform();
+      if (platform == null || platform.isEmpty()) {
+        for (SessionRegistry.Session session : sessionRegistry.getSessionsByUserId(target.userId())) {
+          session.connection.write(wire);
+        }
+      } else {
+        SessionRegistry.Session session = sessionRegistry.getSession(target.userId(), platform);
+        if (session != null) {
+          session.connection.write(wire);
+        }
+      }
+    }
   }
 
   private void deliverToConnection(PushEnvelope env) {

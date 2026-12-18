@@ -204,11 +204,6 @@ public class LogicVerticle extends VerticleBase {
     if (callService != null) {
       callService.stop();
     }
-    PgPoolFactory.close();
-    RedisFactory redis = RedisFactory.current();
-    if (redis != null) {
-      redis.close();
-    }
     return Future.succeededFuture();
   }
 }
