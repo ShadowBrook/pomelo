@@ -22,7 +22,6 @@ import io.vertx.ext.auth.hashing.HashingStrategy;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 import io.vertx.redis.client.Command;
-import io.vertx.redis.client.RedisConnection;
 import io.vertx.redis.client.Request;
 import io.vertx.redis.client.Response;
 import org.slf4j.Logger;
@@ -478,7 +477,7 @@ public class AuthHttpHandler {
     return email.charAt(0) + "***" + email.substring(at);
   }
 
-  private RedisConnection redis() {
-    return RedisFactory.get(vertx).getConnection();
+  private RedisFactory redis() {
+    return RedisFactory.get(vertx);
   }
 }

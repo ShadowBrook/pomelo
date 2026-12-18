@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -51,15 +52,21 @@ public class RedisAiStateStore implements AiStateStore {
 
   private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
-  private final Supplier<RedisConnection> connections;
+  private final Function<Request, Future<Response>> sender;
 
   public RedisAiStateStore(RedisFactory redis) {
-    this(redis::getConnection);
+    this.sender = redis::send;
   }
 
   /** 连接来源可注入：测试用真实 Redis 的直连，不依赖单例 RedisFactory */
   RedisAiStateStore(Supplier<RedisConnection> connections) {
-    this.connections = connections;
+    this.sender = req -> {
+      RedisConnection conn = connections.get();
+      if (conn == null) {
+        return Future.failedFuture("Redis 未连接");
+      }
+      return conn.send(req);
+    };
   }
 
   @Override
@@ -136,10 +143,6 @@ public class RedisAiStateStore implements AiStateStore {
   }
 
   private Future<Response> send(Request req) {
-    RedisConnection conn = connections.get();
-    if (conn == null) {
-      return Future.failedFuture("Redis 未连接");
-    }
-    return conn.send(req);
+    return sender.apply(req);
   }
 }

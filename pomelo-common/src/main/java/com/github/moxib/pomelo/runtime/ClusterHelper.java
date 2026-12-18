@@ -116,7 +116,16 @@ public final class ClusterHelper {
       LOG.info("Redis CM key namespace: {}", redisConfig.getKeyNamespace());
     }
 
-    options.setEventBusOptions(new EventBusOptions());
+    EventBusOptions ebOptions = new EventBusOptions();
+    String publicHost = ConfigHolder.getString("cluster.publicHost", "");
+    if (publicHost != null && !publicHost.isBlank()) {
+      ebOptions.setClusterPublicHost(publicHost.trim());
+    }
+    int publicPort = ConfigHolder.getInt("cluster.publicPort", 0);
+    if (publicPort > 0) {
+      ebOptions.setClusterPublicPort(publicPort);
+    }
+    options.setEventBusOptions(ebOptions);
 
     try {
       Vertx vertx = builder
@@ -255,7 +264,12 @@ public final class ClusterHelper {
 
     String endpoint = cm.getString("endpoint");
     if (endpoint != null && !endpoint.isBlank()) {
-      config.addEndpoint(endpoint);
+      for (String part : endpoint.split(",")) {
+        String trimmed = part.trim();
+        if (!trimmed.isEmpty()) {
+          config.addEndpoint(trimmed);
+        }
+      }
     }
 
     String keyNamespace = cm.getString("keyNamespace");

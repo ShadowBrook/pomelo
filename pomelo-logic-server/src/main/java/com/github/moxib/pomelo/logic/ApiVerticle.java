@@ -1,6 +1,7 @@
 package com.github.moxib.pomelo.logic;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.security.JwtTokenParser;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
 import com.github.moxib.pomelo.config.TlsConfig;
@@ -110,6 +111,8 @@ public class ApiVerticle extends VerticleBase {
         Router router = Router.router(vertx);
         router.route().handler(BodyHandler.create().setBodyLimit(MAX_HTTP_BODY_BYTES));
         router.get("/api/health").handler(this::health);
+        router.get("/api/health/live").handler(this::healthLive);
+        router.get("/api/health/ready").handler(ctx -> healthReady(ctx, pgPool));
         // Prometheus 指标（seqsvr 客户端 + Vert.x 内建）；compose 端口绑 127.0.0.1，不外泄
         router.get("/metrics").handler(this::metrics);
         // LiveKit webhook 兜底（participant_left/room_finished）：验签在 CallService 侧完成
@@ -138,7 +141,39 @@ public class ApiVerticle extends VerticleBase {
   }
 
   private void health(RoutingContext ctx) {
+    if (GracefulShutdown.isDraining()) {
+      ctx.response().setStatusCode(503).putHeader("content-type", "application/json; charset=utf-8")
+        .end(new JsonObject().put("status", "draining").encode());
+      return;
+    }
     ctx.json(new JsonObject().put("status", "ok"));
+  }
+
+  private void healthLive(RoutingContext ctx) {
+    ctx.json(new JsonObject().put("status", "ok"));
+  }
+
+  private void healthReady(RoutingContext ctx, Pool pgPool) {
+    if (GracefulShutdown.isDraining()) {
+      ctx.response().setStatusCode(503).putHeader("content-type", "application/json; charset=utf-8")
+        .end(new JsonObject().put("status", "draining").encode());
+      return;
+    }
+    Future<Boolean> pgOk = pgPool.query("SELECT 1").execute().map(true).otherwise(false);
+    Future<Boolean> redisOk = RedisFactory.get(vertx).ping().otherwise(false);
+    Future.all(pgOk, redisOk).onSuccess(cf -> {
+      boolean pg = Boolean.TRUE.equals(cf.resultAt(0));
+      boolean redis = Boolean.TRUE.equals(cf.resultAt(1));
+      boolean ready = pg && redis;
+      JsonObject body = new JsonObject()
+        .put("status", ready ? "ok" : "unavailable")
+        .put("postgres", pg ? "up" : "down")
+        .put("redis", redis ? "up" : "down");
+      ctx.response()
+        .setStatusCode(ready ? 200 : 503)
+        .putHeader("content-type", "application/json; charset=utf-8")
+        .end(body.encode());
+    });
   }
 
   private void metrics(RoutingContext ctx) {

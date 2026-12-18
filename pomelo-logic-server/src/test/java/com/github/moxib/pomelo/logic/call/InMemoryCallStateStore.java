@@ -3,6 +3,8 @@ package com.github.moxib.pomelo.logic.call;
 import com.github.moxib.pomelo.logic.model.CallSession;
 import io.vertx.core.Future;
 
+import io.vertx.core.json.JsonObject;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,19 +36,29 @@ public class InMemoryCallStateStore implements CallStateStore {
 
   @Override
   public Future<Void> saveSession(CallSession session, long ttlMs) {
-    sessions.put(session.callId, session);
+    sessions.put(session.callId, CallSession.fromJson(new JsonObject(session.toJson().encode())));
     return Future.succeededFuture();
+  }
+
+  @Override
+  public synchronized Future<Boolean> compareAndSaveSession(CallSession session, long expectedVersion, long ttlMs) {
+    CallSession cur = sessions.get(session.callId);
+    if (cur == null || cur.version != expectedVersion) {
+      return Future.succeededFuture(false);
+    }
+    sessions.put(session.callId, CallSession.fromJson(new JsonObject(session.toJson().encode())));
+    return Future.succeededFuture(true);
   }
 
   @Override
   public Future<CallSession> getSession(String callId) {
-    return Future.succeededFuture(sessions.get(callId));
+    CallSession cur = sessions.get(callId);
+    return Future.succeededFuture(cur == null ? null : CallSession.fromJson(new JsonObject(cur.toJson().encode())));
   }
 
   @Override
-  public Future<Void> deleteSession(String callId) {
-    sessions.remove(callId);
-    return Future.succeededFuture();
+  public Future<Boolean> deleteSession(String callId) {
+    return Future.succeededFuture(sessions.remove(callId) != null);
   }
 
   @Override

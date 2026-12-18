@@ -19,8 +19,14 @@ gateway:
     timeoutMs: 30000
   # 连接不活跃上限：客户端心跳默认 30s，超过该值说明连接已不可用
   idleTimeoutSeconds: 120
+  # 单节点最大接入连接数与单 IP 并发连接数上限（<=0 表示不限制）
+  maxConnections: 100000
+  maxConnectionsPerIp: 500
 
 redis:
+  # 部署模式：STANDALONE / SENTINEL / CLUSTER；SENTINEL 或 CLUSTER 支持逗号分隔多个 uri
+  type: "STANDALONE"
+  masterName: "mymaster"
   uri: "redis://redis:6379"
   maxPoolSize: 64
   maxWaitingHandlers: 512
@@ -189,3 +195,12 @@ ai:
 # 管理端权限白名单：逗号分隔的 im_user.id，可用 POMELO_ADMIN_USER_IDS 覆盖
 admin:
   userIds: ""
+
+# 动态配置敏感字段落库加密主密钥（AES-256-GCM，生产请通过 POMELO_CONFIG_ENCRYPTION_KEY 注入）
+config:
+  encryptionKey: ""
+
+# 优雅停机参数（收到 SIGTERM 后先通过 Readiness 探针返回 503 摘流）
+shutdown:
+  drainDelayMs: 3000
+  closeTimeoutMs: 15000

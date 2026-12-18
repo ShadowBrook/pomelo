@@ -1,6 +1,7 @@
 package com.github.moxib.pomelo.logic;
 
 import com.github.moxib.pomelo.runtime.ClusterHelper;
+import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.id.WorkerIdResolver;
@@ -45,7 +46,10 @@ public class LogicMain extends VerticleBase {
   public static void main(String[] args) {
     Vertx vertx = ClusterHelper.createVertx(PomeloMetrics.vertxMetricsFactory());
     vertx.deployVerticle(new LogicMain())
-      .onSuccess(id -> LOG.info("Logic-Server started: deploymentId={}, clustered={}", id, vertx.isClustered()))
+      .onSuccess(id -> {
+        GracefulShutdown.register(vertx, "Logic-Server");
+        LOG.info("Logic-Server started: deploymentId={}, clustered={}", id, vertx.isClustered());
+      })
       .onFailure(e -> {
         // 启动失败必须退出：否则进程残留为"半启动节点"，既不服务也不释放资源
         LOG.error("Logic-Server startup failed", e);

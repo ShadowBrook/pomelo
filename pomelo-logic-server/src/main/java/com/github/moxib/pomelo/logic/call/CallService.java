@@ -84,12 +84,15 @@ public class CallService {
   /** 单房间人数上限（LiveKit max_participants）；1:1 固定占 2 席，群聊通话在此阈值内放开 */
   private final int maxParticipants;
 
+  private static final int MAX_CAS_RETRIES = 5;
+
   /** callId → 振铃超时定时器（接听/结束时取消） */
   private final Map<String, Long> ringTimers = new ConcurrentHashMap<>();
   /** callId → 通话上限定时器（接通时挂） */
   private final Map<String, Long> maxTimers = new ConcurrentHashMap<>();
   /** callId → 串行操作链，防止多被叫并发接听导致 session.accepted 读改写丢更新 */
   private final Map<String, Future<Void>> callOpChains = new ConcurrentHashMap<>();
+  private final long deadlineSweepTimerId;
 
   private final SecureRandom random = new SecureRandom();
 
@@ -140,6 +143,38 @@ public class CallService {
           msg.reply(500);
         });
     });
+
+    long sweepIntervalMs = ConfigHolder.getLong("call.deadlineSweepIntervalMs", 5_000L);
+    this.deadlineSweepTimerId = sweepIntervalMs > 0
+      ? vertx.setPeriodic(sweepIntervalMs, id -> sweepDueDeadlines())
+      : -1L;
+  }
+
+  /** 停机清理：取消跨节点超时扫描定时器 */
+  public void stop() {
+    if (deadlineSweepTimerId >= 0) {
+      vertx.cancelTimer(deadlineSweepTimerId);
+    }
+  }
+
+  private void sweepDueDeadlines() {
+    store.pollDueDeadlines(System.currentTimeMillis(), 64)
+      .onSuccess(items -> {
+        for (String item : items) {
+          int sep = item.lastIndexOf(':');
+          if (sep <= 0 || sep == item.length() - 1) {
+            continue;
+          }
+          String callId = item.substring(0, sep);
+          try {
+            int reason = Integer.parseInt(item.substring(sep + 1));
+            endBySystem(callId, reason);
+          } catch (NumberFormatException ignored) {
+            LOG.warn("忽略非法通话超时条目: {}", item);
+          }
+        }
+      })
+      .onFailure(e -> LOG.debug("通话超时扫描跳过: {}", e.getMessage()));
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -235,8 +270,12 @@ public class CallService {
                 .compose(v3 -> callRepo.insert(callIdNum, room, callerId, session.calleeId,
                   mediaType, now, joinIds(session.effectiveParticipants()))))
               .compose(v -> {
-                ringTimers.put(callId, vertx.setTimer(ringTimeoutMs,
-                  t -> endBySystem(callId, END_REASON_TIMEOUT_VALUE)));
+                ringTimers.put(callId, vertx.setTimer(ringTimeoutMs, t -> {
+                  ringTimers.remove(callId);
+                  endBySystem(callId, END_REASON_TIMEOUT_VALUE);
+                }));
+                store.scheduleDeadline(callId, END_REASON_TIMEOUT_VALUE, now + ringTimeoutMs)
+                  .onFailure(e -> LOG.warn("登记跨节点振铃超时失败 callId={}: {}", callId, e.getMessage()));
                 pushRinging(session, message.getVarHeaders());
                 LOG.info("通话振铃: callId={} caller={} callees={} media={}",
                   callId, callerId, peers, mediaType);
@@ -342,29 +381,25 @@ public class CallService {
     if (callId.isBlank()) {
       return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE, ErrorCode.BAD_REQUEST, "callId 不能为空"));
     }
-    return serializeByCallId(callId, () -> doAccept(message, callId, uid));
+    return serializeByCallId(callId, () -> doAcceptWithRetry(message, callId, uid, 0));
   }
 
-  private Future<ImMessage> doAccept(ImMessage message, String callId, long uid) {
+  private Future<ImMessage> doAcceptWithRetry(ImMessage message, String callId, long uid, int attempt) {
     return store.getSession(callId).compose(session -> {
       // 身份只信 varHeader：主叫自己与未受邀者一律拒绝；被叫拒接后已从会话移除
       if (session == null || !session.canJoin(uid)) {
         return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE,
           ErrorCode.NOT_FOUND, "通话不存在或已结束"));
       }
+      long expectedVersion = session.version;
       boolean firstAccept = session.state == CallSession.STATE_RINGING;
       if (firstAccept) {
-        Long ringTimer = ringTimers.remove(session.callId);
-        if (ringTimer != null) {
-          vertx.cancelTimer(ringTimer);
-        }
-        // 首位接听：整场转 active，通话上限定时器从此时起算
+        // 首位接听：整场转 active，通话上限定时器在 CAS 成功后再挂
         session.state = CallSession.STATE_ACTIVE;
         session.answeredAt = System.currentTimeMillis();
-        maxTimers.put(session.callId, vertx.setTimer(maxDurationMs,
-          t -> endBySystem(session.callId, END_REASON_HANGUP_VALUE)));
       }
       session.accepted.add(uid);
+      session.version = expectedVersion + 1;
 
       String myToken;
       String callerToken;
@@ -376,48 +411,68 @@ public class CallService {
           ErrorCode.INTERNAL_ERROR, "通话服务未配置：" + e.getMessage()));
       }
 
-      // 每次接听都要持久化 accepted 列表；接通时间/落库只在首位接听时更新
-      Future<Void> persist = store.saveSession(session, maxDurationMs)
-        .compose(v -> firstAccept
+      // CAS 写入防止多节点并发接听丢更新
+      return store.compareAndSaveSession(session, expectedVersion, maxDurationMs).compose(saved -> {
+        if (!saved) {
+          if (attempt + 1 < MAX_CAS_RETRIES) {
+            return doAcceptWithRetry(message, callId, uid, attempt + 1);
+          }
+          return Future.succeededFuture(WireResponder.error(message, CMD_CALL_ACCEPT_RESP_VALUE,
+            ErrorCode.CONFLICT, "接听冲突，请重试"));
+        }
+        if (firstAccept) {
+          Long ringTimer = ringTimers.remove(session.callId);
+          if (ringTimer != null) {
+            vertx.cancelTimer(ringTimer);
+          }
+          maxTimers.put(session.callId, vertx.setTimer(maxDurationMs, t -> {
+            maxTimers.remove(session.callId);
+            endBySystem(session.callId, END_REASON_HANGUP_VALUE);
+          }));
+          store.scheduleDeadline(session.callId, END_REASON_HANGUP_VALUE, session.answeredAt + maxDurationMs)
+            .onFailure(e -> LOG.warn("登记跨节点通话上限失败 callId={}: {}", session.callId, e.getMessage()));
+        }
+        Future<Void> markDb = firstAccept
           ? callRepo.markAnswered(session.callId, session.answeredAt)
-          : Future.<Void>succeededFuture());
-
-      return persist.compose(v -> {
-        // resp 带接听者材料；主叫经 ACCEPTED 推送拿自己的材料（重复接听重复推，主叫已入会则忽略）
-        CallProto.CallAcceptResp resp = CallProto.CallAcceptResp.newBuilder()
-          .setCode(0).setMessage("success")
-          .setRoom(session.room).setToken(myToken).setWsUrl(tokens.wsUrl())
-          .build();
-        // 推送带上接听者的名字：主叫方的参与方网格要显示是谁入了会
-        Map<String, String> acceptHeaders = message.getVarHeaders();
-        String joinerUserName = acceptHeaders != null ? acceptHeaders.get("userName") : null;
-        String joinerNickname = acceptHeaders != null ? acceptHeaders.get("nickname") : null;
-        CallProto.CallEventPush push = CallProto.CallEventPush.newBuilder()
-          .setCallId(session.callId)
-          .setEvent(EVENT_ACCEPTED)
-          .setMediaTypeValue(session.mediaType)
-          .setPeerId(uid)
-          .setPeerUserName(joinerUserName != null ? joinerUserName : "")
-          .setPeerNickname(joinerNickname != null ? joinerNickname : "")
-          .setRoom(session.room).setToken(callerToken).setWsUrl(tokens.wsUrl())
-          .build();
-        pushRouter.push(new PushEnvelope(String.valueOf(session.callerId), CMD_CALL_EVENT_PUSH_VALUE, push.toByteArray()));
-        LOG.info("通话接听: callId={} uid={} first={} participants={}",
-          session.callId, uid, firstAccept, session.effectiveParticipants());
-        return Future.succeededFuture(WireResponder.reply(message, CMD_CALL_ACCEPT_RESP_VALUE, resp));
+          : Future.succeededFuture();
+        return markDb.compose(v -> {
+          // resp 带接听者材料；主叫经 ACCEPTED 推送拿自己的材料（重复接听重复推，主叫已入会则忽略）
+          CallProto.CallAcceptResp resp = CallProto.CallAcceptResp.newBuilder()
+            .setCode(0).setMessage("success")
+            .setRoom(session.room).setToken(myToken).setWsUrl(tokens.wsUrl())
+            .build();
+          // 推送带上接听者的名字：主叫方的参与方网格要显示是谁入了会
+          Map<String, String> acceptHeaders = message.getVarHeaders();
+          String joinerUserName = acceptHeaders != null ? acceptHeaders.get("userName") : null;
+          String joinerNickname = acceptHeaders != null ? acceptHeaders.get("nickname") : null;
+          CallProto.CallEventPush push = CallProto.CallEventPush.newBuilder()
+            .setCallId(session.callId)
+            .setEvent(EVENT_ACCEPTED)
+            .setMediaTypeValue(session.mediaType)
+            .setPeerId(uid)
+            .setPeerUserName(joinerUserName != null ? joinerUserName : "")
+            .setPeerNickname(joinerNickname != null ? joinerNickname : "")
+            .setRoom(session.room).setToken(callerToken).setWsUrl(tokens.wsUrl())
+            .build();
+          pushRouter.push(new PushEnvelope(String.valueOf(session.callerId), CMD_CALL_EVENT_PUSH_VALUE, push.toByteArray()));
+          LOG.info("通话接听: callId={} uid={} first={} participants={}",
+            session.callId, uid, firstAccept, session.effectiveParticipants());
+          return Future.succeededFuture(WireResponder.reply(message, CMD_CALL_ACCEPT_RESP_VALUE, resp));
+        });
       });
     });
   }
 
-  /** 按 callId 串行化状态变更（如多被叫并发接听），避免读-改-写 session.accepted 丢更新 */
+  /** 按 callId 串行化状态变更（如多被叫并发接听），完成后移除尾节点防内存泄漏 */
   private <T> Future<T> serializeByCallId(String callId, Supplier<Future<T>> op) {
     Promise<T> result = Promise.promise();
-    callOpChains.compute(callId, (id, prev) -> {
+    Future<Void> tail = callOpChains.compute(callId, (id, prev) -> {
       Future<Void> gate = prev != null ? prev : Future.succeededFuture();
       Future<T> next = gate.recover(e -> Future.<Void>succeededFuture()).compose(v -> op.get());
       next.onComplete(result);
       return next.<Void>mapEmpty().recover(e -> Future.<Void>succeededFuture());
     });
+    tail.onComplete(ignored -> callOpChains.remove(callId, tail));
     return result.future();
   }
 
@@ -496,37 +551,49 @@ public class CallService {
         if (session == null) {
           return Future.succeededFuture();
         }
+        // 跨节点防误杀：发起节点的本地振铃定时器可能未被接听节点取消，已接通的通话必须忽略振铃超时
+        if (reason == END_REASON_TIMEOUT_VALUE && session.state != CallSession.STATE_RINGING) {
+          return Future.succeededFuture();
+        }
         return finishCall(session, reason, 0);
       })
       .onFailure(e -> LOG.error("系统收尾失败 callId={}: {}", callId, e.getMessage()));
   }
 
   /**
-   * 统一收尾：清定时器/键、删房间（尽力而为）、落库、通知其余参与方。
+   * 统一收尾：原子删会话抢占收尾权、清定时器/忙键、删房间（尽力而为）、落库、通知其余参与方。
    *
    * @param endedBy 结束发起者 userId；0 表示系统
    */
   private Future<Void> finishCall(CallSession session, int reason, long endedBy) {
     cancelTimers(session.callId);
-    cleanupKeys(session);
-    long durationMs = session.answeredAt > 0 ? Math.max(0, System.currentTimeMillis() - session.answeredAt) : 0;
-    LOG.info("通话结束: callId={} reason={} endedBy={} durationMs={} participants={}",
-      session.callId, reason, endedBy, durationMs, session.effectiveParticipants());
-
-    Future<Void> notify = notifyParticipants(session, reason, endedBy);
-    Future<Void> records = session.groupId > 0
-      ? writeGroupCallRecord(session, reason, durationMs, endedBy)
-      : writeCallRecords(session, reason, durationMs);
-    return Future.all(
-      rooms.deleteRoom(session.room),
-      callRepo.markEnded(session.callId, System.currentTimeMillis(), reason),
-      notify,
-      // 通话记录：1:1 写双方收件箱，群聊通话写群会话一条（尽力而为，失败不影响收尾）
-      records.recover(err -> {
-        LOG.warn("通话记录消息写入失败 callId={}: {}", session.callId, err.getMessage());
+    return store.deleteSession(session.callId).compose(deleted -> {
+      store.clearDeadline(session.callId)
+        .onFailure(e -> LOG.debug("清理通话超时条目失败 callId={}: {}", session.callId, e.getMessage()));
+      cleanupBusyKeys(session);
+      if (!Boolean.TRUE.equals(deleted)) {
+        // 已被另一节点/并发请求收尾，跳过重复落库与重复推送
         return Future.succeededFuture();
-      })
-    ).mapEmpty();
+      }
+      long durationMs = session.answeredAt > 0 ? Math.max(0, System.currentTimeMillis() - session.answeredAt) : 0;
+      LOG.info("通话结束: callId={} reason={} endedBy={} durationMs={} participants={}",
+        session.callId, reason, endedBy, durationMs, session.effectiveParticipants());
+
+      Future<Void> notify = notifyParticipants(session, reason, endedBy);
+      Future<Void> records = session.groupId > 0
+        ? writeGroupCallRecord(session, reason, durationMs, endedBy)
+        : writeCallRecords(session, reason, durationMs);
+      return Future.all(
+        rooms.deleteRoom(session.room),
+        callRepo.markEnded(session.callId, System.currentTimeMillis(), reason),
+        notify,
+        // 通话记录：1:1 写双方收件箱，群聊通话写群会话一条（尽力而为，失败不影响收尾）
+        records.recover(err -> {
+          LOG.warn("通话记录消息写入失败 callId={}: {}", session.callId, err.getMessage());
+          return Future.succeededFuture();
+        })
+      ).mapEmpty();
+    });
   }
 
   /**
@@ -714,6 +781,11 @@ public class CallService {
 
   private void cleanupKeys(CallSession session) {
     store.deleteSession(session.callId);
+    store.clearDeadline(session.callId);
+    cleanupBusyKeys(session);
+  }
+
+  private void cleanupBusyKeys(CallSession session) {
     for (Long member : session.effectiveParticipants()) {
       store.clearBusy(member);
     }

@@ -80,7 +80,7 @@ public class TokenService {
       return Future.succeededFuture();
     }
     long ttl = Math.max(1, getExpiration(token) - System.currentTimeMillis() / 1000);
-    return RedisFactory.get(vertx).getConnection().send(
+    return RedisFactory.get(vertx).send(
       Request.cmd(Command.SET)
         .arg(blacklistPrefix + jti).arg("1")
         .arg("EX").arg(String.valueOf(ttl)))
@@ -94,12 +94,8 @@ public class TokenService {
    * 若在同一秒内改密后立即重新登录，将撤销线取 {@code nowSec - 1} 确保不会误杀同秒新签发令牌。
    */
   public Future<Void> revokeUserTokensBeforeNow(long userId) {
-    var conn = RedisFactory.get(vertx).getConnection();
-    if (conn == null) {
-      return Future.succeededFuture();
-    }
     long cutoffSec = System.currentTimeMillis() / 1000;
-    return conn.send(
+    return RedisFactory.get(vertx).send(
         Request.cmd(Command.SET)
           .arg(revokePrefix + userId).arg(Long.toString(cutoffSec))
           .arg("EX").arg(Integer.toString(Math.max(60, ttlSeconds))))
@@ -110,16 +106,13 @@ public class TokenService {
 
   /** 检查 token 是否在黑名单中，或已被用户级改密撤销 */
   public Future<Boolean> isBlacklisted(String token) {
-    var conn = RedisFactory.get(vertx).getConnection();
-    if (conn == null) {
-      return Future.succeededFuture(false);
-    }
     String jti = getJti(token);
     if (jti == null) {
       return Future.succeededFuture(false);
     }
+    RedisFactory redis = RedisFactory.get(vertx);
     Promise<Boolean> promise = Promise.promise();
-    conn.send(Request.cmd(Command.EXISTS).arg(blacklistPrefix + jti))
+    redis.send(Request.cmd(Command.EXISTS).arg(blacklistPrefix + jti))
       .compose(r -> {
         if (r != null && r.toInteger() == 1) {
           return Future.succeededFuture(true);
@@ -129,7 +122,7 @@ public class TokenService {
         if (userId == null || iat <= 0) {
           return Future.succeededFuture(false);
         }
-        return conn.send(Request.cmd(Command.GET).arg(revokePrefix + userId))
+        return redis.send(Request.cmd(Command.GET).arg(revokePrefix + userId))
           .map(rev -> {
             if (rev == null || "null".equals(rev.toString())) {
               return false;

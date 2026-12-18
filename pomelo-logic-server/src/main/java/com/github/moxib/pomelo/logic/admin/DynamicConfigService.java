@@ -11,9 +11,11 @@ import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonObject;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -33,22 +35,34 @@ public class DynamicConfigService {
   public static final String SCOPE_OSS = "oss";
 
   private static final Set<String> ALLOWED_AI_FORMATS = Set.of("echo", "openai", "anthropic");
+  private static final Set<String> SECRET_KEYS = Set.of("ai.apiKey", "media.secretKey");
+  private static final Set<String> BLOCKED_METADATA_HOSTS = Set.of(
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata"
+  );
 
   private final Vertx vertx;
   private final SystemConfigRepository repo;
+  private final ConfigSecretCipher cipher;
   private final ConcurrentHashMap<String, String> overrides = new ConcurrentHashMap<>();
 
   public DynamicConfigService(Vertx vertx, SystemConfigRepository repo) {
-    this.vertx = vertx;
-    this.repo = repo;
+    this(vertx, repo, ConfigSecretCipher.fromConfig());
   }
 
-  /** 启动或收到 EventBus 广播后从数据库刷新全量覆盖配置 */
+  public DynamicConfigService(Vertx vertx, SystemConfigRepository repo, ConfigSecretCipher cipher) {
+    this.vertx = vertx;
+    this.repo = repo;
+    this.cipher = cipher != null ? cipher : ConfigSecretCipher.fromConfig();
+  }
+
+  /** 启动或收到 EventBus 广播后从数据库刷新全量覆盖配置（敏感字段自动解密到内存） */
   public Future<Map<String, String>> reloadFromDb() {
     return repo.loadAll().map(loaded -> {
       overrides.clear();
       if (loaded != null) {
-        overrides.putAll(loaded);
+        loaded.forEach((k, v) -> overrides.put(k, SECRET_KEYS.contains(k) ? cipher.decrypt(v) : v));
       }
       return Map.copyOf(overrides);
     });
@@ -174,7 +188,7 @@ public class DynamicConfigService {
       entries.put("ai.apiKey", apiKey.trim());
     }
 
-    return repo.upsertAll(entries, operatorId).map(v -> {
+    return repo.upsertAll(encryptForStorage(entries), operatorId).map(v -> {
       overrides.putAll(entries);
       publishReload(SCOPE_AI);
       return getAdminView();
@@ -190,8 +204,8 @@ public class DynamicConfigService {
     String publicEndpoint = trimToEmpty(body.getString("publicEndpoint"));
     String bucket = trimToEmpty(body.getString("bucket"));
     String accessKey = trimToEmpty(body.getString("accessKey"));
-    if (!isValidHttpUrl(endpoint)) {
-      return Future.failedFuture(new IllegalArgumentException("endpoint 必须是合法的 http/https 地址"));
+    if (!isValidHttpUrl(endpoint) || isBlockedMetadataEndpoint(endpoint)) {
+      return Future.failedFuture(new IllegalArgumentException("endpoint 必须是合法且安全的 http/https 地址"));
     }
     if (!publicEndpoint.isEmpty() && !isValidHttpUrl(publicEndpoint)) {
       return Future.failedFuture(new IllegalArgumentException("publicEndpoint 必须是合法的 http/https 地址"));
@@ -217,7 +231,7 @@ public class DynamicConfigService {
       entries.put("media.secretKey", secretKey.trim());
     }
 
-    return repo.upsertAll(entries, operatorId).map(v -> {
+    return repo.upsertAll(encryptForStorage(entries), operatorId).map(v -> {
       overrides.putAll(entries);
       publishReload(SCOPE_OSS);
       return getAdminView();
@@ -236,8 +250,8 @@ public class DynamicConfigService {
     String secretKey = (rawSecret == null || rawSecret.isBlank())
       ? str("media.secretKey", "") : rawSecret.trim();
 
-    if (!isValidHttpUrl(endpoint)) {
-      return Future.failedFuture(new IllegalArgumentException("endpoint 必须是合法的 http/https 地址"));
+    if (!isValidHttpUrl(endpoint) || isBlockedMetadataEndpoint(endpoint)) {
+      return Future.failedFuture(new IllegalArgumentException("endpoint 必须是合法且安全的 http/https 地址"));
     }
     if (bucket.isEmpty() || accessKey.isEmpty() || secretKey.isEmpty()) {
       return Future.failedFuture(new IllegalArgumentException("bucket、accessKey、secretKey 不能为空"));
@@ -257,6 +271,33 @@ public class DynamicConfigService {
         .put("bucketExists", exists)
         .put("latencyMs", latencyMs);
     });
+  }
+
+  private Map<String, String> encryptForStorage(Map<String, String> plainEntries) {
+    Map<String, String> stored = new HashMap<>(plainEntries.size());
+    plainEntries.forEach((k, v) -> stored.put(k, SECRET_KEYS.contains(k) ? cipher.encrypt(v) : v));
+    return stored;
+  }
+
+  /** 拦截云厂商元数据与链路本地地址（防 SSRF 窃取实例凭证）；允许内网 Docker/K8s 私网地址 */
+  static boolean isBlockedMetadataEndpoint(String raw) {
+    if (Boolean.parseBoolean(ConfigHolder.getString("admin.allowMetadataEndpoint", "false"))) {
+      return false;
+    }
+    try {
+      String host = URI.create(raw).getHost();
+      if (host == null || host.isBlank()) {
+        return true;
+      }
+      String lower = host.toLowerCase(Locale.ROOT);
+      if (BLOCKED_METADATA_HOSTS.contains(lower) || lower.endsWith(".metadata.google.internal")) {
+        return true;
+      }
+      InetAddress addr = InetAddress.getByName(host);
+      return addr.isLinkLocalAddress() || addr.isMulticastAddress();
+    } catch (Exception e) {
+      return false;
+    }
   }
 
   private void publishReload(String scope) {

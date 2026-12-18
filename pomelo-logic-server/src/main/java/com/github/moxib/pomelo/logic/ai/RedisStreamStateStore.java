@@ -107,10 +107,6 @@ public class RedisStreamStateStore implements StreamStateStore {
   }
 
   private Future<Response> send(Request req) {
-    var conn = redis.getConnection();
-    if (conn == null) {
-      return Future.failedFuture("Redis 未连接");
-    }
-    return conn.send(req);
+    return redis.send(req);
   }
 }

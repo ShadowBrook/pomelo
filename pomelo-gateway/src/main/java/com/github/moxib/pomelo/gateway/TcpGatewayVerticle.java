@@ -4,6 +4,7 @@ import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.config.TlsConfig;
 import com.github.moxib.pomelo.gateway.handler.Connection;
+import com.github.moxib.pomelo.gateway.handler.ConnectionLimiter;
 import com.github.moxib.pomelo.gateway.handler.MessageDispatcher;
 import com.github.moxib.pomelo.gateway.handler.SessionRegistry;
 import io.vertx.core.Future;
@@ -31,6 +32,7 @@ public class TcpGatewayVerticle extends VerticleBase {
   private NetServer tcpServer;
   private SessionRegistry sessionRegistry;
   private MessageDispatcher dispatcher;
+  private ConnectionLimiter connectionLimiter;
 
   public TcpGatewayVerticle() {
   }
@@ -41,8 +43,14 @@ public class TcpGatewayVerticle extends VerticleBase {
    * 会把消息轮询投递到没有该用户会话的一侧，造成推送丢失。
    */
   public TcpGatewayVerticle(SessionRegistry sessionRegistry, MessageDispatcher dispatcher) {
+    this(sessionRegistry, dispatcher, null);
+  }
+
+  public TcpGatewayVerticle(SessionRegistry sessionRegistry, MessageDispatcher dispatcher,
+                            ConnectionLimiter connectionLimiter) {
     this.sessionRegistry = sessionRegistry;
     this.dispatcher = dispatcher;
+    this.connectionLimiter = connectionLimiter;
   }
 
   @Override
@@ -55,6 +63,9 @@ public class TcpGatewayVerticle extends VerticleBase {
       long heartbeatTimeoutMs = ConfigHolder.getLong("gateway.heartbeat.timeoutMs", 90000L);
       this.sessionRegistry = new SessionRegistry(vertx);
       this.dispatcher = new MessageDispatcher(vertx, sessionRegistry, heartbeatTimeoutMs);
+    }
+    if (connectionLimiter == null) {
+      this.connectionLimiter = ConnectionLimiter.fromConfig();
     }
     // TLS：启用后客户端需以 TLS 握手连接
     NetServerOptions serverOptions = new NetServerOptions();
@@ -84,6 +95,11 @@ public class TcpGatewayVerticle extends VerticleBase {
 
   private Handler<NetSocket> getTcpHandler() {
     return socket -> {
+      if (!connectionLimiter.tryAcquire(socket.remoteAddress())) {
+        LOG.warn("TCP 连接数达到上限，拒绝连接: {}", socket.remoteAddress());
+        socket.close();
+        return;
+      }
       LOG.debug("TCP 客户端已连接：{}", socket.remoteAddress());
       RecordParser parser = RecordParser.newFixed(4);
       Connection conn = Connection.from(socket);
@@ -142,6 +158,7 @@ public class TcpGatewayVerticle extends VerticleBase {
 
       socket.closeHandler(v -> {
         LOG.info("TCP 客户端断开连接：{}", socket.remoteAddress());
+        connectionLimiter.release(socket.remoteAddress());
         dispatcher.onConnectionClosed(conn);
       });
     };

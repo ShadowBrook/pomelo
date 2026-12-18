@@ -4,6 +4,7 @@ import com.github.moxib.pomelo.common.ImMessage;
 import com.github.moxib.pomelo.config.ConfigHolder;
 import com.github.moxib.pomelo.config.TlsConfig;
 import com.github.moxib.pomelo.gateway.handler.Connection;
+import com.github.moxib.pomelo.gateway.handler.ConnectionLimiter;
 import com.github.moxib.pomelo.gateway.handler.MessageDispatcher;
 import com.github.moxib.pomelo.gateway.handler.SessionRegistry;
 import io.vertx.core.Future;
@@ -31,6 +32,7 @@ public class WsGatewayVerticle extends VerticleBase {
   private HttpServer wsServer;
   private SessionRegistry sessionRegistry;
   private MessageDispatcher dispatcher;
+  private ConnectionLimiter connectionLimiter;
 
   public WsGatewayVerticle() {
   }
@@ -41,8 +43,14 @@ public class WsGatewayVerticle extends VerticleBase {
    * 会把消息轮询投递到没有该用户会话的一侧，造成推送丢失。
    */
   public WsGatewayVerticle(SessionRegistry sessionRegistry, MessageDispatcher dispatcher) {
+    this(sessionRegistry, dispatcher, null);
+  }
+
+  public WsGatewayVerticle(SessionRegistry sessionRegistry, MessageDispatcher dispatcher,
+                           ConnectionLimiter connectionLimiter) {
     this.sessionRegistry = sessionRegistry;
     this.dispatcher = dispatcher;
+    this.connectionLimiter = connectionLimiter;
   }
 
   @Override
@@ -53,6 +61,10 @@ public class WsGatewayVerticle extends VerticleBase {
       long heartbeatTimeoutMs = ConfigHolder.getLong("gateway.heartbeat.timeoutMs", 90000L);
       this.sessionRegistry = new SessionRegistry(vertx);
       this.dispatcher = new MessageDispatcher(vertx, sessionRegistry, heartbeatTimeoutMs);
+    }
+
+    if (connectionLimiter == null) {
+      this.connectionLimiter = ConnectionLimiter.fromConfig();
     }
 
     // protobuf使用deflate收益不高
@@ -81,6 +93,11 @@ public class WsGatewayVerticle extends VerticleBase {
 
   private Handler<ServerWebSocket> getServerHandler() {
     return ws -> {
+      if (!connectionLimiter.tryAcquire(ws.remoteAddress())) {
+        LOG.warn("WebSocket 连接数达到上限，拒绝连接: {}", ws.remoteAddress());
+        ws.close();
+        return;
+      }
       Connection conn = Connection.from(ws);
       // 未认证连接必须有限期，否则空闲 socket 可无限期占用 FD/内存
       sessionRegistry.startAuthDeadline(conn, authTimeoutMs);
@@ -127,6 +144,7 @@ public class WsGatewayVerticle extends VerticleBase {
 
       ws.closeHandler(closed -> {
         LOG.info("客户端断开连接：{}", ws.remoteAddress());
+        connectionLimiter.release(ws.remoteAddress());
         dispatcher.onConnectionClosed(conn);
       });
 

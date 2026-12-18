@@ -32,6 +32,8 @@ public class CallSession {
   public int state;
   public long createdAt;
   public long answeredAt;
+  /** 乐观锁版本号：用于跨节点并发 accept/reject 时的 CAS 写入 */
+  public long version;
 
   public static CallSession ringing(String callId, String room, long callerId, List<Long> calleeIds,
                                     int mediaType, long now, long groupId) {
@@ -57,7 +59,8 @@ public class CallSession {
       .put("callerId", callerId).put("calleeId", calleeId)
       .put("groupId", groupId)
       .put("mediaType", mediaType).put("state", state)
-      .put("createdAt", createdAt).put("answeredAt", answeredAt);
+      .put("createdAt", createdAt).put("answeredAt", answeredAt)
+      .put("version", version);
     if (participants != null) {
       o.put("participants", participants);
     }
@@ -92,6 +95,7 @@ public class CallSession {
     s.state = o.getInteger("state", 0);
     s.createdAt = o.getLong("createdAt", 0L);
     s.answeredAt = o.getLong("answeredAt", 0L);
+    s.version = o.getLong("version", 0L);
     return s;
   }
 

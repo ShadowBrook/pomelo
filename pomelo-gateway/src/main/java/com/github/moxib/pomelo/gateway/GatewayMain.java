@@ -1,7 +1,9 @@
 package com.github.moxib.pomelo.gateway;
 
 import com.github.moxib.pomelo.runtime.ClusterHelper;
+import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.gateway.handler.ConnectionLimiter;
 import com.github.moxib.pomelo.gateway.handler.MessageDispatcher;
 import com.github.moxib.pomelo.gateway.handler.SessionRegistry;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
@@ -37,11 +39,13 @@ public class GatewayMain extends VerticleBase {
         // 双套组件会导致 push 被轮询投递到没有用户会话的一侧而丢失
         long heartbeatTimeoutMs = ConfigHolder.getLong("gateway.heartbeat.timeoutMs", 90000L);
         SessionRegistry registry = new SessionRegistry(vertx);
+        ConnectionLimiter connectionLimiter = ConnectionLimiter.fromConfig();
         PomeloMetrics.gauge("im.connections", registry, SessionRegistry::size);
+        PomeloMetrics.gauge("im.gateway.raw_connections", connectionLimiter, ConnectionLimiter::activeConnections);
         MessageDispatcher dispatcher = new MessageDispatcher(vertx, registry, heartbeatTimeoutMs);
         return Future.all(
-          vertx.deployVerticle(new TcpGatewayVerticle(registry, dispatcher)),
-          vertx.deployVerticle(new WsGatewayVerticle(registry, dispatcher))
+          vertx.deployVerticle(new TcpGatewayVerticle(registry, dispatcher, connectionLimiter)),
+          vertx.deployVerticle(new WsGatewayVerticle(registry, dispatcher, connectionLimiter))
         ).compose(v2 -> startMetricsServer());
       })
       .mapEmpty();
@@ -55,10 +59,16 @@ public class GatewayMain extends VerticleBase {
     }
     metricsServer = vertx.createHttpServer();
     metricsServer.requestHandler(req -> {
-      if ("/health".equals(req.path())) {
+      if ("/health/live".equals(req.path())) {
         req.response()
           .putHeader("content-type", "application/json; charset=utf-8")
           .end("{\"status\":\"ok\"}");
+      } else if ("/health".equals(req.path()) || "/health/ready".equals(req.path())) {
+        boolean ready = !GracefulShutdown.isDraining();
+        req.response()
+          .setStatusCode(ready ? 200 : 503)
+          .putHeader("content-type", "application/json; charset=utf-8")
+          .end(ready ? "{\"status\":\"ok\"}" : "{\"status\":\"draining\"}");
       } else if ("/metrics".equals(req.path())) {
         req.response()
           .putHeader("content-type", "text/plain; version=0.0.4; charset=utf-8")
@@ -80,7 +90,10 @@ public class GatewayMain extends VerticleBase {
   public static void main(String[] args) {
     Vertx vertx = ClusterHelper.createVertx(PomeloMetrics.vertxMetricsFactory());
     vertx.deployVerticle(new GatewayMain())
-      .onSuccess(id -> LOG.info("Gateway started: deploymentId={}, clustered={}", id, vertx.isClustered()))
+      .onSuccess(id -> {
+        GracefulShutdown.register(vertx, "Gateway");
+        LOG.info("Gateway started: deploymentId={}, clustered={}", id, vertx.isClustered());
+      })
       .onFailure(e -> {
         // 启动失败必须退出：否则进程残留为"半启动节点"，既不服务也不释放资源
         LOG.error("Gateway startup failed", e);

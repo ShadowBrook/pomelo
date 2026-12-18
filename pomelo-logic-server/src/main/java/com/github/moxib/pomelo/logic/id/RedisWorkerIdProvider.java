@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static io.vertx.redis.client.Command.EVAL;
 
@@ -61,19 +62,28 @@ public class RedisWorkerIdProvider implements WorkerIdProvider {
     RedisConnection get(Vertx vertx);
   }
 
-  private final ConnectionSupplier connections;
+  /** 命令发送器（生产走托管连接池，断连自动恢复） */
+  @FunctionalInterface
+  interface CommandSender {
+    Future<Response> send(Request request);
+  }
+
+  private final Function<Vertx, CommandSender> senderFactory;
   private final long renewIntervalMs;
 
   /** 租约丢失回调：此时本进程再发号就可能与他人生成重复 Snowflake ID */
   private Consumer<Integer> leaseLostHandler = workerId -> { };
 
   public RedisWorkerIdProvider() {
-    this(vertx -> RedisFactory.get(vertx).getConnection(),
-      ConfigHolder.getLong("snowflake.leaseRenewIntervalMs", RENEW_INTERVAL_MS));
+    this.senderFactory = vertx -> RedisFactory.get(vertx)::send;
+    this.renewIntervalMs = ConfigHolder.getLong("snowflake.leaseRenewIntervalMs", RENEW_INTERVAL_MS);
   }
 
   RedisWorkerIdProvider(ConnectionSupplier connections, long renewIntervalMs) {
-    this.connections = connections;
+    this.senderFactory = vertx -> {
+      RedisConnection conn = connections.get(vertx);
+      return conn != null ? conn::send : null;
+    };
     this.renewIntervalMs = renewIntervalMs;
   }
 
@@ -87,8 +97,8 @@ public class RedisWorkerIdProvider implements WorkerIdProvider {
 
   @Override
   public Future<Integer> resolve(Vertx vertx) {
-    RedisConnection conn = connections.get(vertx);
-    if (conn == null) {
+    CommandSender sender = senderFactory.apply(vertx);
+    if (sender == null) {
       return Future.failedFuture("Redis 未连接，无法租用 workerId");
     }
     String node = UUID.randomUUID().toString();
@@ -99,22 +109,22 @@ public class RedisWorkerIdProvider implements WorkerIdProvider {
       .arg(String.valueOf(MAX_WORKER_ID))
       .arg(String.valueOf(LEASE_TTL_SECONDS))
       .arg(node);
-    return conn.send(req).compose(resp -> {
+    return sender.send(req).compose(resp -> {
       int id = toInt(resp);
       if (id < 0) {
         return Future.failedFuture(new IllegalStateException(
           "workerId 已耗尽（0-" + MAX_WORKER_ID + "）"));
       }
       String leaseKey = LEASE_KEY_PREFIX + ":" + id;
-      startRenew(vertx, conn, leaseKey, node, id);
+      startRenew(vertx, sender, leaseKey, node, id);
       LOG.info("从 Redis 租用 workerId={}, leaseKey={}", id, leaseKey);
       return Future.succeededFuture(id);
     });
   }
 
-  private void startRenew(Vertx vertx, RedisConnection conn, String leaseKey, String node, int workerId) {
+  private void startRenew(Vertx vertx, CommandSender sender, String leaseKey, String node, int workerId) {
     vertx.setPeriodic(renewIntervalMs, timerId ->
-      renew(conn, leaseKey, node)
+      renew(sender, leaseKey, node)
         .onSuccess(owned -> {
           if (!owned) {
             // 停止续期并交由上层 fail-fast：继续发号比停服危险得多
@@ -126,14 +136,14 @@ public class RedisWorkerIdProvider implements WorkerIdProvider {
         .onFailure(err -> LOG.warn("workerId 租约续期失败: {}, cause={}", leaseKey, err.getMessage())));
   }
 
-  private Future<Boolean> renew(RedisConnection conn, String leaseKey, String node) {
+  private Future<Boolean> renew(CommandSender sender, String leaseKey, String node) {
     Request req = Request.cmd(EVAL)
       .arg(RENEW_SCRIPT)
       .arg("1")
       .arg(leaseKey)
       .arg(node)
       .arg(String.valueOf(LEASE_TTL_SECONDS));
-    return conn.send(req).map(resp -> toInt(resp) >= 0);
+    return sender.send(req).map(resp -> toInt(resp) >= 0);
   }
 
   private static int toInt(Object obj) {
