@@ -178,7 +178,8 @@ public final class RocketMqTransport implements MqTransport {
       return;
     }
     int batchSize = Math.max(1, config.pollBatchSize());
-    Duration invisible = Duration.ofSeconds(Math.max(5, config.invisibleDurationSec()));
+    // RocketMQ 5.x Proxy 硬性要求 invisibleTime >= 10000ms
+    Duration invisible = Duration.ofSeconds(Math.max(10, config.invisibleDurationSec()));
     consumer.receiveAsync(batchSize, invisible).whenComplete((views, err) ->
       ctx.runOnContext(v -> {
         if (stopped.get()) {
@@ -245,7 +246,8 @@ public final class RocketMqTransport implements MqTransport {
   private ClientConfiguration buildClientConfig() {
     ClientConfigurationBuilder builder = ClientConfiguration.newBuilder()
       .setEndpoints(config.endpoints().trim())
-      .setRequestTimeout(Duration.ofMillis(Math.max(500L, config.requestTimeoutMs())));
+      .setRequestTimeout(Duration.ofMillis(Math.max(500L, config.requestTimeoutMs())))
+      .enableSsl(config.sslEnabled());
     if (config.namespace() != null && !config.namespace().isBlank()) {
       builder.setNamespace(config.namespace().trim());
     }

@@ -11,6 +11,7 @@ import com.github.moxib.pomelo.runtime.GracefulShutdown;
 import com.github.moxib.pomelo.security.JwtTokenParser;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import com.github.moxib.pomelo.observability.TraceContext;
 import com.github.moxib.pomelo.routing.PushCodec;
 import com.github.moxib.pomelo.routing.PushEnvelope;
 import com.github.moxib.pomelo.proto.auth.AuthProto;
@@ -19,6 +20,7 @@ import com.github.moxib.pomelo.proto.ctrl.CtrlProto;
 import io.github.resilience4j.ratelimiter.RateLimiter;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.vertx.core.Future;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -305,30 +307,46 @@ public class MessageDispatcher {
       handleUnknownCmd(connection, message);
       return;
     }
-    Buffer wire = message.encodeToWire();
-    DeliveryOptions options = new DeliveryOptions().setSendTimeout(dispatchTimeoutMs);
-    vertx.eventBus().<Buffer>request(address, wire, options)
-      .onSuccess(replyMsg -> {
-        Buffer respBuf = replyMsg.body();
-        ImMessage response = new ImMessage();
-        response.readFromWire(respBuf.getBuffer(4, respBuf.length()));
-        handleSessionUpdates(connection, message, response)
-          .onSuccess(proceed -> {
-            if (proceed) {
-              connection.write(respBuf);
-            }
-          })
-          .onFailure(cause -> {
-            LOG.warn("会话状态更新失败，拒绝认证响应: cause={}", cause.getMessage());
-            sendErrorToClient(connection, message, ErrorCode.UNAUTHORIZED, "认证凭证无效");
-            connection.close();
-          });
-      })
-      .onFailure(cause -> {
-        PomeloMetrics.counter("im.gateway.dispatch.fail.total", "address", address).increment();
-        LOG.warn("EventBus request failed: address={} cause={}", address, cause.getMessage());
-        sendErrorToClient(connection, message, ErrorCode.INTERNAL_ERROR, "服务请求失败或超时");
-      });
+    String userId = session != null ? session.getUserId() : null;
+    String messageId = message.getMessageId();
+    Map<String, String> varHeaders = message.getVarHeaders();
+    String incomingTrace = varHeaders != null ? varHeaders.get(TraceContext.KEY_TRACE_ID) : null;
+    String traceId = (incomingTrace != null && !incomingTrace.isBlank())
+      ? incomingTrace
+      : (TraceContext.currentOtelTraceId() != null ? TraceContext.currentOtelTraceId() : TraceContext.newTraceId());
+
+    // TCP/WS 同连接多帧共享同一个 Vert.x Context，切入独立 duplicated context 防止并发请求互相覆盖日志上下文
+    TraceContext.runInIsolatedContext(traceId, userId, messageId, () -> {
+      Buffer wire = message.encodeToWire();
+      DeliveryOptions options = new DeliveryOptions().setSendTimeout(dispatchTimeoutMs);
+      MultiMap ebHeaders = MultiMap.caseInsensitiveMultiMap();
+      TraceContext.inject(ebHeaders, traceId, userId, messageId);
+      options.setHeaders(ebHeaders);
+      LOG.debug("转发消息到逻辑层: address={} cmd=0x{}", address, Integer.toHexString(cmd));
+
+      vertx.eventBus().<Buffer>request(address, wire, options)
+        .onSuccess(replyMsg -> {
+          Buffer respBuf = replyMsg.body();
+          ImMessage response = new ImMessage();
+          response.readFromWire(respBuf.getBuffer(4, respBuf.length()));
+          handleSessionUpdates(connection, message, response)
+            .onSuccess(proceed -> {
+              if (proceed) {
+                connection.write(respBuf);
+              }
+            })
+            .onFailure(cause -> {
+              LOG.warn("会话状态更新失败，拒绝认证响应: cause={}", cause.getMessage());
+              sendErrorToClient(connection, message, ErrorCode.UNAUTHORIZED, "认证凭证无效");
+              connection.close();
+            });
+        })
+        .onFailure(cause -> {
+          PomeloMetrics.counter("im.gateway.dispatch.fail.total", "address", address).increment();
+          LOG.warn("EventBus request failed: address={} cause={}", address, cause.getMessage());
+          sendErrorToClient(connection, message, ErrorCode.INTERNAL_ERROR, "服务请求失败或超时");
+        });
+    });
   }
 
   /**

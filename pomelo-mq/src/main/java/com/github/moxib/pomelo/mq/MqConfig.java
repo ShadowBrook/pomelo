@@ -19,8 +19,26 @@ public record MqConfig(
   int maxAttempts,
   int pollBatchSize,
   long awaitDurationSec,
-  long invisibleDurationSec
+  long invisibleDurationSec,
+  boolean sslEnabled
 ) {
+
+  public MqConfig(
+      MqType type,
+      String endpoints,
+      String groupPushTopic,
+      String consumerGroup,
+      String accessKey,
+      String secretKey,
+      String namespace,
+      long requestTimeoutMs,
+      int maxAttempts,
+      int pollBatchSize,
+      long awaitDurationSec,
+      long invisibleDurationSec) {
+    this(type, endpoints, groupPushTopic, consumerGroup, accessKey, secretKey, namespace,
+      requestTimeoutMs, maxAttempts, pollBatchSize, awaitDurationSec, invisibleDurationSec, false);
+  }
 
   public enum MqType {
     EVENTBUS,
@@ -50,7 +68,8 @@ public record MqConfig(
       ConfigHolder.getInt("mq.rocketmq.maxAttempts", 2),
       ConfigHolder.getInt("mq.rocketmq.pollBatchSize", 32),
       ConfigHolder.getLong("mq.rocketmq.awaitDurationSec", 15L),
-      ConfigHolder.getLong("mq.rocketmq.invisibleDurationSec", 30L)
+      ConfigHolder.getLong("mq.rocketmq.invisibleDurationSec", 30L),
+      ConfigHolder.getBoolean("mq.rocketmq.sslEnabled", false)
     );
   }
 

@@ -98,3 +98,28 @@
 - [ ] `docs/diagrams/` 是否入库（后端仓库，未跟踪）
 - [ ] 安卓仓库分支命名统一（现 main，另两仓 feat/*）
 - [ ] 安卓 release 签名与分发（当前仅本地 `installDebug` 安装包）
+
+## 八、生产化与后续待办（2026-12-19 盘点）
+
+> 基于 `perf/prod-hardening-2026-12-18` 分支盘点。此前 P0/P1 核心加固、`pomelo-mq`、高优先级 1～5 项（上行/分布式限流、停机抖动断连、单键 CAS 路由、群仓储只读副本、内网 TLS）、超大群 `sync_only` 推拉结合（含 Web 端）、`PullReq.include_read` 同步拉取、以及可观测性/JWT 安全合规/RocketMQ 5.x 集成测试均已实施或纳入本期；其余事项记录如下：
+
+### 数据库与存储
+
+- [ ] **数据库迁移工程化（Flyway / Liquibase）**：将单脚本 `db/schema.sql` 纳入版本化迁移管理，并配套 `CREATE INDEX CONCURRENTLY` 索引变更规范。
+- [ ] **PG 热 + ScyllaDB 冷归档（`pomelo-archive`）**：按 `docs/2026-12-19-pg-scylladb-hot-cold-archive-design.md` 实现定时归档与冷热透明查询（已通过 PoC 验证：`io.vertx:vertx-cassandra-client:5.1.5` 排除 `com.datastax.oss:java-driver-core` 后替换为 `com.scylladb:java-driver-core:4.18.0.2` 零代码改动可用）。
+
+### 客户端与推送
+
+- [ ] **移动端离线推送通道抽象**：接入 APNs（含 VoIP PushKit 来电唤醒）、FCM 及华为/小米/OPPO/VIVO 厂商推送抽象层（可复用 `pomelo-mq` 做重试与死信）。*注：安卓端已废弃，当前如仅维护 Web 端可暂缓或按需仅接 iOS。*
+
+### 中间件、高可用与运维
+
+- [ ] **`seqsvr-mediate` 选主高可用**：当前 `docker-compose.yml` 为单实例，需补齐选主与多副本部署方案。
+- [ ] **Redis 拆分与数据库连接池**：生产拆分业务 Redis 与 ClusterManager Redis（Sentinel / Cluster），补齐 PgBouncer 与 PostgreSQL 主从高可用配置。
+- [ ] **Kubernetes 编排与持续压测**：补充 Deployment / StatefulSet / HPA / PDB / Helm Chart 编排模板，结合 `pomelo-benchmark` 建立持续压测与混沌测试。
+- [ ] **远期百万级演进**：集群节点数上百时，用 gRPC + 服务发现替代全网状 EventBus RPC。
+
+### 分支与仓库收尾
+
+- [ ] **PR / 合并**：后端 `refactor/logic-structure-2026-12-15`、`perf/prod-hardening-2026-12-18` 与前端 `pomelo-web` 的 `fix/code-review-2026-12-08` 提 PR 并合入主分支。
+

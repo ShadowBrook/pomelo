@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.logic.group;
 
 import com.github.moxib.pomelo.logic.media.MediaKeyGuard;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
+import com.github.moxib.pomelo.logic.moderation.ContentFilter;
 import com.github.moxib.pomelo.logic.shared.MessageExtCodec;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
 import com.github.moxib.pomelo.logic.shared.WireResponder;
@@ -28,6 +29,8 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static com.github.moxib.pomelo.proto.common.CommonProto.Cmd.*;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_MARKDOWN_VALUE;
+import static com.github.moxib.pomelo.proto.common.CommonProto.MsgType.MSG_TYPE_TEXT_VALUE;
 
 public class C2GService {
 
@@ -42,6 +45,7 @@ public class C2GService {
   private final SnowflakeIdGenerator snowflake;
   private final MediaUrlSigner mediaUrlSigner;
   private final int largeGroupThreshold;
+  private final ContentFilter contentFilter;
 
   public C2GService(Vertx vertx, PushRouter pushRouter, GroupRepository groupRepo,
                     SeqClientService seqClient, SnowflakeIdGenerator snowflake,
@@ -59,6 +63,20 @@ public class C2GService {
   C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
              SeqClientService seqClient, SnowflakeIdGenerator snowflake,
              MediaUrlSigner mediaUrlSigner, int largeGroupThreshold) {
+    this(pushRouter, groupRepo, memberCtxCache, seqClient, snowflake, mediaUrlSigner,
+      largeGroupThreshold, ContentFilter.disabled());
+  }
+
+  public C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
+                    SeqClientService seqClient, SnowflakeIdGenerator snowflake,
+                    MediaUrlSigner mediaUrlSigner, ContentFilter contentFilter) {
+    this(pushRouter, groupRepo, memberCtxCache, seqClient, snowflake, mediaUrlSigner,
+      ConfigHolder.getInt("group.largePushThreshold", DEFAULT_LARGE_GROUP_THRESHOLD), contentFilter);
+  }
+
+  C2GService(PushRouter pushRouter, GroupRepository groupRepo, GroupMemberContextCache memberCtxCache,
+             SeqClientService seqClient, SnowflakeIdGenerator snowflake,
+             MediaUrlSigner mediaUrlSigner, int largeGroupThreshold, ContentFilter contentFilter) {
     this.pushRouter = pushRouter;
     this.groupRepo = groupRepo;
     this.memberCtxCache = memberCtxCache;
@@ -66,6 +84,7 @@ public class C2GService {
     this.snowflake = snowflake;
     this.mediaUrlSigner = mediaUrlSigner;
     this.largeGroupThreshold = largeGroupThreshold;
+    this.contentFilter = contentFilter == null ? ContentFilter.disabled() : contentFilter;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -117,6 +136,15 @@ public class C2GService {
       String mediaError = MediaKeyGuard.validate(msgType, content, senderUserId);
       if (mediaError != null) {
         return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
+      }
+
+      // 敏感词过滤（仅对文本/Markdown 消息执行）
+      if (msgType == MSG_TYPE_TEXT_VALUE || msgType == MSG_TYPE_MARKDOWN_VALUE) {
+        ContentFilter.Result filtered = contentFilter.filter(content);
+        if (filtered.blocked()) {
+          return Future.succeededFuture(WireResponder.error(message, CMD_C2G_RESP_VALUE, ErrorCode.FORBIDDEN, "消息包含敏感内容，已拒绝发送"));
+        }
+        content = filtered.output();
       }
 
       final String fSenderUserName = senderUserName;

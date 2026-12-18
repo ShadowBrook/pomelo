@@ -1,5 +1,6 @@
 package com.github.moxib.pomelo.gateway.handler;
 
+import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
@@ -62,6 +63,7 @@ final class BoundedWriteQueue {
       return stream.write(buffer);
     }
     if (pending.size() >= MAX_PENDING) {
+      PomeloMetrics.counter("im.gateway.slow_consumer.kicked.total").increment();
       LOG.warn("慢消费者：已缓冲 {} 条写入仍持续积压，断开连接", pending.size());
       closed = true;
       closeAction.run();

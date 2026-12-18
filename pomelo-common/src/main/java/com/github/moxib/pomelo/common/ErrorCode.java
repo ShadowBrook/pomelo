@@ -9,6 +9,7 @@ public enum ErrorCode {
   SUCCESS(0, "成功"),
   BAD_REQUEST(400, "参数无效"),
   UNAUTHORIZED(401, "未认证或未登录"),
+  FORBIDDEN(403, "无权限或操作被禁止"),
   NOT_FOUND(404, "资源不存在"),
   CONFLICT(409, "冲突或重复操作"),
   RATE_LIMITED(429, "请求过于频繁，请稍后再试"),

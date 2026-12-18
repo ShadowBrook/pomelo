@@ -21,7 +21,12 @@ import com.github.moxib.pomelo.logic.admin.DynamicConfigService;
 import com.github.moxib.pomelo.logic.auth.MailService;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
 import com.github.moxib.pomelo.logic.media.MinioMediaUrlSigner;
+import com.github.moxib.pomelo.logic.moderation.AdminAuditLogger;
+import com.github.moxib.pomelo.logic.moderation.ModerationHttpHandler;
+import com.github.moxib.pomelo.logic.moderation.ModerationRepository;
+import com.github.moxib.pomelo.logic.moderation.PgModerationRepository;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import com.github.moxib.pomelo.observability.TraceContext;
 import io.vertx.core.Future;
 import io.vertx.core.VerticleBase;
 import io.vertx.core.http.HttpServer;
@@ -83,11 +88,15 @@ public class ApiVerticle extends VerticleBase {
       LOG.warn("邮件服务未配置（mail.host/mail.from 为空）：找回密码接口将返回 503");
     }
 
+    ModerationRepository moderationRepo = new PgModerationRepository(pgPool);
+    AdminAuditLogger auditLogger = new AdminAuditLogger(moderationRepo, snowflake);
     authHandler = new AuthHttpHandler(
-      vertx, new PgUserRepository(pgPool), jwtParser, mediaUrlSigner, mailService, snowflake);
+      vertx, new PgUserRepository(pgPool), jwtParser, mediaUrlSigner, mailService, snowflake, moderationRepo);
     FriendHttpHandler friendHandler = new FriendHttpHandler(
       new PgFriendRepository(pgPool), jwtParser, routeTable, mediaUrlSigner);
-    AdminHttpHandler adminHandler = new AdminHttpHandler(jwtParser, dynamicConfig);
+    AdminHttpHandler adminHandler = new AdminHttpHandler(jwtParser, dynamicConfig, auditLogger);
+    ModerationHttpHandler moderationHandler = new ModerationHttpHandler(
+      vertx, jwtParser, moderationRepo, snowflake, routeTable, auditLogger);
 
     vertx.eventBus().<JsonObject>consumer(DynamicConfigService.RELOAD_EVENT_ADDRESS, msg -> {
       String scope = msg.body() != null ? msg.body().getString("scope", "") : "";
@@ -109,6 +118,20 @@ public class ApiVerticle extends VerticleBase {
       })
       .compose(v -> {
         Router router = Router.router(vertx);
+        router.route().handler(ctx -> {
+          String traceId = TraceContext.extractTraceId(ctx.request().headers());
+          if (traceId == null || traceId.isBlank()) {
+            traceId = TraceContext.currentOtelTraceId();
+          }
+          if (traceId == null || traceId.isBlank()) {
+            traceId = TraceContext.newTraceId();
+          }
+          final String fTraceId = traceId;
+          ctx.put(TraceContext.KEY_TRACE_ID, fTraceId);
+          ctx.response().putHeader(TraceContext.HEADER_TRACE_ID, fTraceId);
+          TraceContext.bind(fTraceId, null, null);
+          ctx.next();
+        });
         router.route().handler(BodyHandler.create().setBodyLimit(MAX_HTTP_BODY_BYTES));
         router.get("/api/health").handler(this::health);
         router.get("/api/health/live").handler(this::healthLive);
@@ -121,6 +144,7 @@ public class ApiVerticle extends VerticleBase {
         authHandler.mount(router);
         friendHandler.mount(router);
         adminHandler.mount(router);
+        moderationHandler.mount(router);
 
         // TLS：启用后客户端需使用 https://
         HttpServerOptions serverOptions = new HttpServerOptions();

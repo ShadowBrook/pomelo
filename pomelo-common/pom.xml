@@ -39,6 +39,15 @@
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
     </dependency>
+    <!-- Vert.x 5 请求级上下文日志（基于 duplicated context，替代基于 ThreadLocal 的 SLF4J MDC） -->
+    <dependency>
+      <groupId>io.reactiverse</groupId>
+      <artifactId>reactiverse-contextual-logging-logback</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+    </dependency>
     <dependency>
       <groupId>io.vertx</groupId>
       <artifactId>vertx-config</artifactId>
@@ -62,6 +71,11 @@
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-registry-prometheus</artifactId>
       <version>${micrometer.version}</version>
+    </dependency>
+    <!-- OpenTelemetry 分布式链路追踪（按 tracing.enabled 开关启用，默认关闭零开销） -->
+    <dependency>
+      <groupId>io.vertx</groupId>
+      <artifactId>vertx-opentelemetry</artifactId>
     </dependency>
     <dependency>
       <groupId>io.github.resilience4j</groupId>

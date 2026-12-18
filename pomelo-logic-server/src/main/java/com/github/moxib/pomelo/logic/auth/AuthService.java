@@ -2,6 +2,7 @@ package com.github.moxib.pomelo.logic.auth;
 
 import com.github.moxib.pomelo.common.ErrorCode;
 import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.logic.moderation.ModerationRepository;
 import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.proto.auth.AuthProto;
 import io.vertx.core.Future;
@@ -18,9 +19,15 @@ public class AuthService {
   private static final Logger LOG = LoggerFactory.getLogger(AuthService.class);
 
   private final Vertx vertx;
+  private final ModerationRepository moderationRepo;
 
   public AuthService(Vertx vertx) {
+    this(vertx, null);
+  }
+
+  public AuthService(Vertx vertx, ModerationRepository moderationRepo) {
     this.vertx = vertx;
+    this.moderationRepo = moderationRepo;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -57,13 +64,21 @@ public class AuthService {
         // 优先使用 numeric id claim（Snowflake），兼容旧 token 中 sub 为 NanoID 的情况
         String userId = id != 0 ? String.valueOf(id) : claims.getString("sub");
         String userName = claims.getString("userName");
-
-        LOG.info("登录成功: userId={} userName={}", userId, userName);
-
-        AuthProto.AuthResp respBody = AuthProto.AuthResp.newBuilder()
-          .setCode(0).setMessage("success").setUserId(id).build();
-
-        return Future.succeededFuture(WireResponder.reply(message, CMD_AUTH_RESP_VALUE, respBody));
+        Future<ModerationRepository.BanInfo> banCheck = (moderationRepo != null && id > 0)
+          ? moderationRepo.findActiveBan(id, System.currentTimeMillis()).recover(err -> Future.succeededFuture(null))
+          : Future.succeededFuture(null);
+        return banCheck.map(ban -> {
+          if (ban != null) {
+            LOG.warn("已封禁用户尝试建连认证: userId={}", userId);
+            String msg = (ban.reason() == null || ban.reason().isBlank())
+              ? "账号已被封禁" : "账号已被封禁：" + ban.reason();
+            return WireResponder.error(message, CMD_AUTH_RESP_VALUE, ErrorCode.FORBIDDEN, msg);
+          }
+          LOG.info("登录成功: userId={} userName={}", userId, userName);
+          AuthProto.AuthResp respBody = AuthProto.AuthResp.newBuilder()
+            .setCode(0).setMessage("success").setUserId(id).build();
+          return WireResponder.reply(message, CMD_AUTH_RESP_VALUE, respBody);
+        });
       });
     });
   }

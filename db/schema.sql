@@ -232,3 +232,41 @@ CREATE TABLE IF NOT EXISTS im_system_config (
     updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_by   BIGINT
 );
+
+-- 2026-12-19 安全合规：用户封禁字段（0=未封禁, -1=永久封禁, >0=封禁截止 Unix 毫秒）
+ALTER TABLE im_user ADD COLUMN IF NOT EXISTS banned_until BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE im_user ADD COLUMN IF NOT EXISTS ban_reason VARCHAR(256) NOT NULL DEFAULT '';
+COMMENT ON COLUMN im_user.banned_until IS '封禁截止时间 (Unix毫秒)，0=未封禁，-1=永久封禁';
+COMMENT ON COLUMN im_user.ban_reason   IS '封禁原因';
+
+-- 2026-12-19 安全合规：用户/消息举报表
+CREATE TABLE IF NOT EXISTS im_report (
+    id          BIGINT       PRIMARY KEY,
+    reporter_id BIGINT       NOT NULL,
+    target_type SMALLINT     NOT NULL,
+    target_id   BIGINT       NOT NULL,
+    reason      VARCHAR(512) NOT NULL,
+    status      SMALLINT     NOT NULL DEFAULT 0,
+    handled_by  BIGINT,
+    handle_note VARCHAR(512),
+    created_at  BIGINT       NOT NULL,
+    updated_at  BIGINT       NOT NULL
+);
+COMMENT ON TABLE  im_report             IS '举报记录表';
+COMMENT ON COLUMN im_report.target_type IS '1=用户, 2=单聊消息, 3=群聊消息, 4=群组';
+COMMENT ON COLUMN im_report.status      IS '0=待处理, 1=已处理, 2=已驳回';
+CREATE INDEX IF NOT EXISTS idx_report_status_created ON im_report (status, created_at DESC);
+
+-- 2026-12-19 安全合规：管理端操作审计日志
+CREATE TABLE IF NOT EXISTS im_admin_audit_log (
+    id          BIGINT       PRIMARY KEY,
+    admin_id    BIGINT       NOT NULL,
+    action      VARCHAR(64)  NOT NULL,
+    target_type VARCHAR(32)  NOT NULL,
+    target_id   VARCHAR(128) NOT NULL DEFAULT '',
+    detail      TEXT,
+    client_ip   VARCHAR(64)  NOT NULL DEFAULT '',
+    created_at  BIGINT       NOT NULL
+);
+COMMENT ON TABLE im_admin_audit_log IS '管理端操作审计日志';
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON im_admin_audit_log (created_at DESC);

@@ -1,7 +1,10 @@
 package com.github.moxib.pomelo.logic.admin;
 
+import com.github.moxib.pomelo.common.ClientIpUtil;
+import com.github.moxib.pomelo.logic.moderation.AdminAuditLogger;
 import com.github.moxib.pomelo.security.JwtTokenParser;
 import io.vertx.core.Handler;
+import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
 import io.vertx.ext.web.RoutingContext;
 
@@ -16,10 +19,16 @@ public class AdminHttpHandler {
 
   private final JwtTokenParser jwtParser;
   private final DynamicConfigService dynamicConfig;
+  private final AdminAuditLogger audit;
 
   public AdminHttpHandler(JwtTokenParser jwtParser, DynamicConfigService dynamicConfig) {
+    this(jwtParser, dynamicConfig, null);
+  }
+
+  public AdminHttpHandler(JwtTokenParser jwtParser, DynamicConfigService dynamicConfig, AdminAuditLogger audit) {
     this.jwtParser = jwtParser;
     this.dynamicConfig = dynamicConfig;
+    this.audit = audit;
   }
 
   public void mount(Router router) {
@@ -36,13 +45,27 @@ public class AdminHttpHandler {
 
   private void updateAiConfig(RoutingContext ctx) {
     requireAdmin(ctx, adminId -> dynamicConfig.updateAiConfig(ctx.body().asJsonObject(), adminId)
-      .onSuccess(view -> ok(ctx, 200, view))
+      .onSuccess(view -> {
+        if (audit != null) {
+          audit.record(adminId, "UPDATE_AI_CONFIG", "config", "ai",
+            new JsonObject().put("format", view.getJsonObject("ai", new JsonObject()).getString("format", "")),
+            ClientIpUtil.resolve(ctx.request()));
+        }
+        ok(ctx, 200, view);
+      })
       .onFailure(e -> fail(ctx, e instanceof IllegalArgumentException ? 400 : 500, e.getMessage())));
   }
 
   private void updateOssConfig(RoutingContext ctx) {
     requireAdmin(ctx, adminId -> dynamicConfig.updateOssConfig(ctx.body().asJsonObject(), adminId)
-      .onSuccess(view -> ok(ctx, 200, view))
+      .onSuccess(view -> {
+        if (audit != null) {
+          audit.record(adminId, "UPDATE_OSS_CONFIG", "config", "oss",
+            new JsonObject().put("endpoint", view.getJsonObject("oss", new JsonObject()).getString("endpoint", "")),
+            ClientIpUtil.resolve(ctx.request()));
+        }
+        ok(ctx, 200, view);
+      })
       .onFailure(e -> fail(ctx, e instanceof IllegalArgumentException ? 400 : 500, e.getMessage())));
   }
 

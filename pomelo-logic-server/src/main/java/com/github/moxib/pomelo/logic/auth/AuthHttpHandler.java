@@ -9,6 +9,7 @@ import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.shared.RedisFactory;
 import com.github.moxib.pomelo.logic.admin.DynamicConfigService;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
+import com.github.moxib.pomelo.logic.moderation.ModerationRepository;
 import com.github.moxib.pomelo.metrics.PomeloMetrics;
 import com.github.moxib.pomelo.resilience.VertxRateLimiter;
 import io.github.resilience4j.ratelimiter.RateLimiter;
@@ -101,6 +102,7 @@ public class AuthHttpHandler {
   private final MediaUrlSigner mediaUrlSigner;
   private final MailService mailService;
   private final SnowflakeIdGenerator snowflake;
+  private final ModerationRepository moderationRepo;
   private final HashingStrategy strategy = HashingStrategy.load();
   private final SecureRandom random = new SecureRandom();
   private final Cache<String, RateLimiter> authRateLimiters = Caffeine.newBuilder()
@@ -115,17 +117,31 @@ public class AuthHttpHandler {
       MediaUrlSigner mediaUrlSigner,
       MailService mailService,
       SnowflakeIdGenerator snowflake) {
+    this(vertx, userRepo, jwtParser, mediaUrlSigner, mailService, snowflake, null);
+  }
+
+  public AuthHttpHandler(
+      Vertx vertx,
+      UserRepository userRepo,
+      JwtTokenParser jwtParser,
+      MediaUrlSigner mediaUrlSigner,
+      MailService mailService,
+      SnowflakeIdGenerator snowflake,
+      ModerationRepository moderationRepo) {
     this.vertx = vertx;
     this.userRepo = userRepo;
     this.jwtParser = jwtParser;
     this.mediaUrlSigner = mediaUrlSigner;
     this.mailService = mailService;
     this.snowflake = snowflake;
+    this.moderationRepo = moderationRepo;
   }
 
   public void mount(Router router) {
     router.post("/api/user/register").handler(ctx -> withRateLimit(ctx, this::register));
     router.post("/api/user/login").handler(ctx -> withRateLimit(ctx, this::login));
+    router.post("/api/user/refresh").handler(ctx -> withRateLimit(ctx, this::refresh));
+    router.post("/api/user/logout").handler(this::logout);
     router.post("/api/user/change-password").handler(this::changePassword);
     router.post("/api/user/bind-email").handler(this::bindEmail);
     router.post("/api/user/password-reset/request").handler(ctx -> withRateLimit(ctx, this::passwordResetRequest));
@@ -163,13 +179,21 @@ public class AuthHttpHandler {
     userRepo.insertUser(id, userName, nickname, avatar, email, hash, now)
       .onSuccess(inserted -> {
         if (inserted) {
-          String token = TokenService.get(vertx).generate(userId, userName, nickname, "");
+          TokenService ts = TokenService.get(vertx);
+          String token = ts.generate(userId, userName, nickname, "");
           LOG.info("注册成功: userId={} userName={} hasEmail={}", userId, userName, !email.isEmpty());
-          ok(ctx, 201, new JsonObject()
+          JsonObject resp = new JsonObject()
             .put("userId", userId)
             .put("userName", userName)
             .put("isAdmin", DynamicConfigService.isAdmin(id))
-            .put("token", token));
+            .put("token", token)
+            .put("expiresIn", ts.getTtlSeconds());
+          ts.generateRefreshToken(userId, userName, nickname, "")
+            .onSuccess(rt -> ok(ctx, 201, resp.put("refreshToken", rt)))
+            .onFailure(err -> {
+              LOG.warn("注册签发 refreshToken 失败（降级仅返回 accessToken）: {}", err.getMessage());
+              ok(ctx, 201, resp);
+            });
         } else {
           fail(ctx, 409, "用户名已存在");
         }
@@ -198,18 +222,82 @@ public class AuthHttpHandler {
         }
         String userId = String.valueOf(user.id());
         String platform = body.getString("platform", "");
-        String token = TokenService.get(vertx).generate(userId, user.userName(), user.nickname(), platform);
-        ok(ctx, 200, new JsonObject()
-          .put("userId", userId)
-          .put("userName", user.userName())
-          .put("nickname", user.nickname())
-          .put("avatar", mediaUrlSigner.signAvatar(user.avatar()))
-          .put("signature", user.signature())
-          .put("email", user.email() == null ? "" : user.email())
-          .put("isAdmin", DynamicConfigService.isAdmin(user.id()))
-          .put("token", token));
+        checkNotBanned(user.id()).onSuccess(ban -> {
+          if (ban != null) {
+            String msg = isBlank(ban.reason()) ? "账号已被封禁" : "账号已被封禁：" + ban.reason();
+            fail(ctx, 403, msg);
+            return;
+          }
+          TokenService ts = TokenService.get(vertx);
+          String token = ts.generate(userId, user.userName(), user.nickname(), platform);
+          JsonObject resp = new JsonObject()
+            .put("userId", userId)
+            .put("userName", user.userName())
+            .put("nickname", user.nickname())
+            .put("avatar", mediaUrlSigner.signAvatar(user.avatar()))
+            .put("signature", user.signature())
+            .put("email", user.email() == null ? "" : user.email())
+            .put("isAdmin", DynamicConfigService.isAdmin(user.id()))
+            .put("token", token)
+            .put("expiresIn", ts.getTtlSeconds());
+          ts.generateRefreshToken(userId, user.userName(), user.nickname(), platform)
+            .onSuccess(rt -> ok(ctx, 200, resp.put("refreshToken", rt)))
+            .onFailure(err -> {
+              LOG.warn("登录签发 refreshToken 失败（降级仅返回 accessToken）: {}", err.getMessage());
+              ok(ctx, 200, resp);
+            });
+        }).onFailure(e -> fail(ctx, 500, "登录失败"));
       })
       .onFailure(e -> fail(ctx, 500, "登录失败"));
+  }
+
+  private void refresh(RoutingContext ctx) {
+    JsonObject body = ctx.body().asJsonObject();
+    String refreshToken = body == null ? null : body.getString("refreshToken");
+    if (isBlank(refreshToken)) {
+      fail(ctx, 400, "refreshToken 不能为空");
+      return;
+    }
+    TokenService ts = TokenService.get(vertx);
+    ts.rotateRefreshToken(refreshToken)
+      .onSuccess(pair -> {
+        if (pair == null) {
+          fail(ctx, 401, "refreshToken 无效或已过期");
+          return;
+        }
+        long uid = Long.parseLong(pair.userId());
+        checkNotBanned(uid).onSuccess(ban -> {
+          if (ban != null) {
+            ts.revokeRefreshToken(pair.refreshToken());
+            String msg = isBlank(ban.reason()) ? "账号已被封禁" : "账号已被封禁：" + ban.reason();
+            fail(ctx, 403, msg);
+            return;
+          }
+          ok(ctx, 200, new JsonObject()
+            .put("token", pair.accessToken())
+            .put("refreshToken", pair.refreshToken())
+            .put("expiresIn", pair.expiresIn()));
+        }).onFailure(e -> fail(ctx, 500, "刷新令牌失败"));
+      })
+      .onFailure(e -> fail(ctx, 500, "刷新令牌失败"));
+  }
+
+  private void logout(RoutingContext ctx) {
+    TokenService ts = TokenService.get(vertx);
+    String auth = ctx.request().getHeader("Authorization");
+    String accessToken = (auth != null && auth.startsWith("Bearer ")) ? auth.substring(7).trim() : null;
+    JsonObject body = ctx.body().asJsonObject();
+    String refreshToken = body == null ? null : body.getString("refreshToken");
+    Future<Void> f1 = !isBlank(accessToken) ? ts.blacklist(accessToken).recover(e -> Future.succeededFuture()) : Future.succeededFuture();
+    Future<Void> f2 = !isBlank(refreshToken) ? ts.revokeRefreshToken(refreshToken).recover(e -> Future.succeededFuture()) : Future.succeededFuture();
+    Future.all(f1, f2).onComplete(ar -> ok(ctx, 200, new JsonObject().put("message", "已登出")));
+  }
+
+  private Future<ModerationRepository.BanInfo> checkNotBanned(long userId) {
+    if (moderationRepo == null) {
+      return Future.succeededFuture(null);
+    }
+    return moderationRepo.findActiveBan(userId, System.currentTimeMillis());
   }
 
   private void profile(RoutingContext ctx) {

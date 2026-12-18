@@ -4,6 +4,7 @@ import com.github.moxib.pomelo.logic.ai.AiReplyService;
 import com.github.moxib.pomelo.logic.ai.StreamService;
 import com.github.moxib.pomelo.logic.media.MediaKeyGuard;
 import com.github.moxib.pomelo.logic.media.MediaUrlSigner;
+import com.github.moxib.pomelo.logic.moderation.ContentFilter;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
 import com.github.moxib.pomelo.logic.shared.WireResponder;
 import com.github.moxib.pomelo.common.ErrorCode;
@@ -46,6 +47,8 @@ public class C2CService {
   private final StreamService streamService;
   // 服务端 AI 代答（bot 进程离线时接管）；null 表示未启用
   private final AiReplyService aiReplyService;
+  // 敏感词过滤器（未启用时放行）
+  private final ContentFilter contentFilter;
 
   public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
                     SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner) {
@@ -60,6 +63,13 @@ public class C2CService {
   public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
                     SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner,
                     StreamService streamService, AiReplyService aiReplyService) {
+    this(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner, streamService, aiReplyService, ContentFilter.disabled());
+  }
+
+  public C2CService(PushRouter pushRouter, MessageRepository messageRepo, SeqClientService seqClient,
+                    SnowflakeIdGenerator snowflake, MediaUrlSigner mediaUrlSigner,
+                    StreamService streamService, AiReplyService aiReplyService,
+                    ContentFilter contentFilter) {
     this.pushRouter = pushRouter;
     this.messageRepo = messageRepo;
     this.seqClient = seqClient;
@@ -67,6 +77,7 @@ public class C2CService {
     this.mediaUrlSigner = mediaUrlSigner;
     this.streamService = streamService;
     this.aiReplyService = aiReplyService;
+    this.contentFilter = contentFilter == null ? ContentFilter.disabled() : contentFilter;
   }
 
   public Future<ImMessage> process(ImMessage message) {
@@ -104,6 +115,15 @@ public class C2CService {
       String mediaError = MediaKeyGuard.validate(msgType, content, senderUserId);
       if (mediaError != null) {
         return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.BAD_REQUEST, mediaError));
+      }
+
+      // 敏感词过滤（仅对文本/Markdown 消息执行）
+      if (msgType == MSG_TYPE_TEXT_VALUE || msgType == MSG_TYPE_MARKDOWN_VALUE) {
+        ContentFilter.Result filtered = contentFilter.filter(content);
+        if (filtered.blocked()) {
+          return Future.succeededFuture(WireResponder.error(message, CMD_C2C_RESP_VALUE, ErrorCode.FORBIDDEN, "消息包含敏感内容，已拒绝发送"));
+        }
+        content = filtered.output();
       }
 
       C2CReqContext ctx = C2CReqContext.builder()

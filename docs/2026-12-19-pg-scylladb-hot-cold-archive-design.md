@@ -22,7 +22,8 @@ Pomelo 当前将单聊消息（`im_message_c2c`）与群聊消息（`im_message_
 ### 1.2 为什么选择「PG 热 + ScyllaDB 冷」而非 PG 按月 RANGE 分区
 - **保留 PG 强一致单表幂等**：若将 `im_message_c2c` 改为 `PARTITION BY RANGE (created_at)`，PG 要求唯一约束必须包含分区键，必须额外引入 `im_message_c2c_dedup` 去重表或 Redis 弱一致去重。保持 PG 仅存热数据即可继续使用简洁的单表 `ON CONFLICT (sender_id, client_msg_id) DO NOTHING`。
 - **为什么是 ScyllaDB**：
-  - 兼容 Apache Cassandra CQL 协议与 Java 驱动（`scylla-driver-core`），但基于 C++ Seastar 引擎（Shard-per-core），**无 JVM GC 停顿**，同硬件下吞吐与内存利用率显著优于 Cassandra。
+  - 兼容 Apache Cassandra CQL 协议与 Java 驱动，但基于 C++ Seastar 引擎（Shard-per-core），**无 JVM GC 停顿**，同硬件下吞吐与内存利用率显著优于 Cassandra。
+    - *PoC 实测补充（2026-12-19）*：`io.vertx:vertx-cassandra-client:5.1.5` 实际传递引入的是 `com.datastax.oss:java-driver-core:4.15.0`（非 `org.apache.cassandra:java-driver-core`）；在 Maven 中 `<exclude>com.datastax.oss:java-driver-core</exclude>` 并显式引入 `com.scylladb:java-driver-core:4.18.0.2` 后，与 Vert.x 5.1.5 / Netty 4.2.16.Final 零代码改动兼容（包名保持 `com.datastax.oss.driver.*`）。生产多核节点（`smp > 1`）建议同时开放 shard-aware 端口 `19042`。
   - 天然适合**按会话倒序翻页**（`conversation_id` / `group_id` + `(created_at DESC, id DESC)`）的顺序磁盘扫描。
   - 原生支持 **TWCS（TimeWindowCompactionStrategy）** 压缩策略与列级/行级压缩（Zstd/LZ4），冷数据存储成本低且几乎无写放大。
   - 支持在线水平扩容（加节点即可线性扩展容量），无需停服搬迁。

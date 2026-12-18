@@ -1,6 +1,8 @@
 package com.github.moxib.pomelo.runtime;
 
 import com.github.moxib.pomelo.config.ConfigHolder;
+import com.github.moxib.pomelo.metrics.PomeloMetrics;
+import com.github.moxib.pomelo.observability.OtelSetup;
 import com.github.moxib.pomelo.routing.SessionRouteTable;
 import io.github.shadowbrook.RedisClusterManager;
 import io.github.shadowbrook.config.RedisConfig;
@@ -12,6 +14,7 @@ import io.vertx.core.json.JsonObject;
 import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.spi.VertxMetricsFactory;
+import io.vertx.core.spi.VertxTracerFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.Yaml;
@@ -101,10 +104,17 @@ public final class ClusterHelper {
     if (metricsFactory != null) {
       builder = builder.withMetrics(metricsFactory);
     }
+    VertxTracerFactory tracerFactory = OtelSetup.createIfEnabled();
+    if (tracerFactory != null) {
+      builder = builder.withTracer(tracerFactory);
+    }
 
     if (!isClustered()) {
       LOG.info("Creating standalone (non-clustered) Vert.x instance");
       Vertx vertx = builder.build();
+      if (metricsFactory != null) {
+        PomeloMetrics.startEventLoopMonitor(vertx);
+      }
       LOG.info("Standalone Vert.x started, nativeTransportEnabled={}",
           vertx.isNativeTransportEnabled());
       return vertx;
@@ -152,6 +162,9 @@ public final class ClusterHelper {
           .toCompletionStage()
           .toCompletableFuture()
           .get(60, TimeUnit.SECONDS);
+      if (metricsFactory != null) {
+        PomeloMetrics.startEventLoopMonitor(vertx);
+      }
       LOG.info("Clustered Vert.x started, isClustered={}, nativeTransportEnabled={}",
           vertx.isClustered(), vertx.isNativeTransportEnabled());
       lastClusterManager = clusterManager;

@@ -5,9 +5,11 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.vertx.core.Vertx;
 import io.vertx.micrometer.MicrometerMetricsFactory;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -78,5 +80,24 @@ public final class PomeloMetrics {
   /** 便捷：以毫秒记录耗时（延迟指标常用 System.currentTimeMillis 差值） */
   public static void recordMillis(Timer timer, long millis) {
     timer.record(Math.max(0, millis), TimeUnit.MILLISECONDS);
+  }
+
+  /**
+   * 启动轻量 EventLoop 调度延迟采样（每秒一次），暴露 {@code im.eventloop.lag.ms} gauge。
+   */
+  public static void startEventLoopMonitor(Vertx vertx) {
+    if (vertx == null) {
+      return;
+    }
+    long intervalMs = 1_000L;
+    AtomicLong lagMs = new AtomicLong(0L);
+    AtomicLong expectedNanos = new AtomicLong(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(intervalMs));
+    gauge("im.eventloop.lag.ms", lagMs, AtomicLong::get);
+    vertx.setPeriodic(intervalMs, id -> {
+      long now = System.nanoTime();
+      long expected = expectedNanos.getAndSet(now + TimeUnit.MILLISECONDS.toNanos(intervalMs));
+      long drift = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, now - expected));
+      lagMs.set(drift);
+    });
   }
 }

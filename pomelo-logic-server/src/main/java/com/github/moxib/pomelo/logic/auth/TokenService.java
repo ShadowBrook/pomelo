@@ -12,15 +12,37 @@ import io.vertx.redis.client.Request;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
+
 /**
- * JWT Token 服务 — 复用 {@link JwtTokenParser} 做验签/解析/签发，本类只负责黑名单（Redis）。
- * - 签发：HTTP 登录成功后生成 token
+ * JWT Token 服务 — 复用 {@link JwtTokenParser} 做验签/解析/签发，本类负责黑名单与 Refresh Token（Redis）。
+ * - 签发：HTTP 登录成功后生成 access token 与不透明 refresh token
+ * - 刷新：使用 refresh token 原子轮换为新一对令牌（旧 refresh token 立即作废）
  * - 验证：WebSocket/TCP AUTH_REQ 时校验 token，提取 userId
- * - 撤销：登出时将 jti 加入 Redis 黑名单
+ * - 撤销：登出时将 jti 加入 Redis 黑名单并删除 refresh token
  */
 public class TokenService {
 
   private static final Logger LOG = LoggerFactory.getLogger(TokenService.class);
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  private static final String CONSUME_REFRESH_LUA = """
+    local val = redis.call('GET', KEYS[1])
+    if not val then
+      return nil
+    end
+    redis.call('DEL', KEYS[1])
+    return val
+    """;
+
+  /** 令牌对（accessToken + refreshToken） */
+  public record TokenPair(String userId, String accessToken, String refreshToken, int expiresIn) {}
 
   private static volatile TokenService instance;
 
@@ -28,14 +50,18 @@ public class TokenService {
   private final Vertx vertx;
   private final String blacklistPrefix;
   private final String revokePrefix;
+  private final String refreshPrefix;
   private final int ttlSeconds;
+  private final int refreshTtlSeconds;
 
   private TokenService(Vertx vertx) {
     this.vertx = vertx;
     this.parser = new JwtTokenParser(vertx);
     this.blacklistPrefix = ConfigHolder.getString("jwt.blacklistPrefix", "jwt:blacklist:");
     this.revokePrefix = ConfigHolder.getString("jwt.revokePrefix", "jwt:revoke_before:");
+    this.refreshPrefix = ConfigHolder.getString("jwt.refreshPrefix", "jwt:refresh:");
     this.ttlSeconds = ConfigHolder.getInt("jwt.ttlSeconds", 86400);
+    this.refreshTtlSeconds = ConfigHolder.getInt("jwt.refreshTtlSeconds", 604800);
   }
 
   /** 获取单例 */
@@ -58,6 +84,83 @@ public class TokenService {
   /** 验证并解析 token，成功返回完整 claims（JsonObject） */
   public Future<JsonObject> validate(String token) {
     return parser.validate(token);
+  }
+
+  public int getTtlSeconds() {
+    return ttlSeconds;
+  }
+
+  public int getRefreshTtlSeconds() {
+    return refreshTtlSeconds;
+  }
+
+  /** 生成不透明 Refresh Token（仅将 SHA-256 哈希存入 Redis） */
+  public Future<String> generateRefreshToken(String userId, String userName, String nickname, String platform) {
+    byte[] bytes = new byte[32];
+    RANDOM.nextBytes(bytes);
+    String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    String key = refreshPrefix + sha256Hex(raw);
+    JsonObject payload = new JsonObject()
+      .put("userId", userId)
+      .put("userName", userName == null ? "" : userName)
+      .put("nickname", nickname == null ? "" : nickname)
+      .put("platform", platform == null ? "" : platform)
+      .put("iat", System.currentTimeMillis() / 1000);
+    int ttl = Math.max(60, refreshTtlSeconds);
+    return RedisFactory.get(vertx).send(
+        Request.cmd(Command.SET).arg(key).arg(payload.encode()).arg("EX").arg(Integer.toString(ttl)))
+      .map(r -> raw);
+  }
+
+  /** 原子消费并轮换 Refresh Token；若无效、过期或已被改密/封禁撤销则返回 null */
+  public Future<TokenPair> rotateRefreshToken(String rawRefreshToken) {
+    if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+      return Future.succeededFuture(null);
+    }
+    String key = refreshPrefix + sha256Hex(rawRefreshToken.trim());
+    RedisFactory redis = RedisFactory.get(vertx);
+    return redis.send(Request.cmd(Command.EVAL).arg(CONSUME_REFRESH_LUA).arg("1").arg(key))
+      .compose(resp -> {
+        if (resp == null || "null".equals(resp.toString())) {
+          return Future.succeededFuture(null);
+        }
+        JsonObject payload = new JsonObject(resp.toString());
+        String userId = payload.getString("userId");
+        long iat = payload.getLong("iat", 0L);
+        if (userId == null || userId.isBlank()) {
+          return Future.succeededFuture(null);
+        }
+        return redis.send(Request.cmd(Command.GET).arg(revokePrefix + userId))
+          .compose(rev -> {
+            if (rev != null && !"null".equals(rev.toString()) && iat < rev.toLong()) {
+              return Future.succeededFuture(null);
+            }
+            String userName = payload.getString("userName", "");
+            String nickname = payload.getString("nickname", "");
+            String platform = payload.getString("platform", "");
+            String nextAccess = generate(userId, userName, nickname, platform);
+            return generateRefreshToken(userId, userName, nickname, platform)
+              .map(nextRefresh -> new TokenPair(userId, nextAccess, nextRefresh, ttlSeconds));
+          });
+      });
+  }
+
+  /** 主动撤销单个 Refresh Token（登出时调用） */
+  public Future<Void> revokeRefreshToken(String rawRefreshToken) {
+    if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+      return Future.succeededFuture();
+    }
+    String key = refreshPrefix + sha256Hex(rawRefreshToken.trim());
+    return RedisFactory.get(vertx).send(Request.cmd(Command.DEL).arg(key)).mapEmpty();
+  }
+
+  private static String sha256Hex(String input) {
+    try {
+      MessageDigest md = MessageDigest.getInstance("SHA-256");
+      return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 
   /** 解析 token 中的 jti（用于黑名单，同步解析 payload） */
@@ -95,10 +198,11 @@ public class TokenService {
    */
   public Future<Void> revokeUserTokensBeforeNow(long userId) {
     long cutoffSec = System.currentTimeMillis() / 1000;
+    int markerTtl = Math.max(60, Math.max(ttlSeconds, refreshTtlSeconds));
     return RedisFactory.get(vertx).send(
         Request.cmd(Command.SET)
           .arg(revokePrefix + userId).arg(Long.toString(cutoffSec))
-          .arg("EX").arg(Integer.toString(Math.max(60, ttlSeconds))))
+          .arg("EX").arg(Integer.toString(markerTtl)))
       .<Void>map(r -> null)
       .onSuccess(v -> LOG.info("已撤销用户历史 JWT: userId={} cutoffSec={}", userId, cutoffSec))
       .onFailure(e -> LOG.warn("记录用户 JWT 撤销线失败 userId={}: {}", userId, e.getMessage()));

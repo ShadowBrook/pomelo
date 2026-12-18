@@ -46,6 +46,15 @@ groups:
         annotations:
           summary: "logic-server 路由连续过期 >= 3 次，检查路由版本倒退或节点分区"
 
+      # 租约心跳陈旧：超过 10s 未成功读取 Store 路由表（15s 将停服）
+      - alert: SeqsvrAllocLeaseStale
+        expr: seqsvr_alloc_lease_last_success_timestamp > 0 and (time() - seqsvr_alloc_lease_last_success_timestamp / 1000) > 10
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "AllocSvr {{ $labels.node }} 租约心跳超过 10s 未刷新，临近停服阈值"
+
   - name: im
     rules:
       # 推送已无广播兜底（见 docs/2026-09-18-remove-push-broadcast-design.md）：
@@ -58,6 +67,15 @@ groups:
         annotations:
           summary: "推送命中死节点残留路由被丢弃（gateway 节点疑似崩溃，路由已惰性清理）"
 
+      # 死节点丢推送速率过高：持续大量命中死节点，说明集群节点失联或路由清理滞后
+      - alert: ImPushDroppedDeadNodeHighRate
+        expr: rate(im_push_delivery_total{mode="dropped",reason="dead_node"}[5m]) > 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "推送命中死节点丢弃速率超过 1/s，请立即检查 gateway 节点健康状态"
+
       # 路由查询失败：SessionRouteTable / Redis 不可用，离线 PULL 可补偿但需排查基础设施
       - alert: ImPushRouteLookupFailed
         expr: increase(im_push_delivery_total{mode="dropped",reason="lookup_failed"}[5m]) > 0
@@ -65,3 +83,30 @@ groups:
           severity: warning
         annotations:
           summary: "推送路由查询失败被丢弃（SessionRouteTable/Redis 不可用）"
+
+      # PostgreSQL 连接池等待队列积压
+      - alert: ImPgPoolWaitQueueHigh
+        expr: vertx_pool_queue_pending{pool_type=~"datasource|sql|pg.*"} > 100
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PG 连接池 {{ $labels.pool_name }} 等待队列超过 100"
+
+      # EventLoop 调度延迟过高（存在阻塞调用或 CPU 饱和）
+      - alert: ImEventLoopLagHigh
+        expr: im_eventloop_lag_ms > 200
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} 实例 {{ $labels.instance }} EventLoop 调度延迟超过 200ms"
+
+      # 慢消费者被踢出速率过高（BoundedWriteQueue 溢出）
+      - alert: ImGatewaySlowConsumerKickRateHigh
+        expr: rate(im_gateway_slow_consumer_kicked_total[5m]) > 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway {{ $labels.instance }} 慢消费者断开速率超过 1/s，排查下游网络或消息洪峰"

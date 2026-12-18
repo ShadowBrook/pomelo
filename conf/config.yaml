@@ -85,8 +85,19 @@ jwt:
   # allowDefaultSecret: true 显式放行（切勿随镜像发布）。
   secret: "pomelo-dev-secret-change-in-production"
   allowDefaultSecret: false
+  # 签名算法：HS256（默认）/ RS256 / ES256；非对称算法请配置 privateKey/publicKey（PEM 内容或文件路径）
+  algorithm: "HS256"
+  # 当前签发密钥 ID（写入 JWT header.kid，配合 verifyKeys 支持平滑密钥轮换）
+  activeKid: ""
+  privateKey: ""
+  publicKey: ""
+  # 历史验签密钥 JSON 映射，例如 '{"k1":"<pem-or-secret>"}'
+  verifyKeys: ""
+  # 建议客户端全面接入 /api/user/refresh 后缩短至 900~3600 秒
   ttlSeconds: 86400
+  refreshTtlSeconds: 604800
   blacklistPrefix: "jwt:blacklist:"
+  refreshPrefix: "jwt:refresh:"
 
 nanoid:
   size: 21
@@ -271,3 +282,18 @@ mq:
     pollBatchSize: 32
     awaitDurationSec: 15
     invisibleDurationSec: 30
+    sslEnabled: false
+
+# 分布式链路追踪（OpenTelemetry，默认关闭；开启后复用 GlobalOpenTelemetry，
+# 可配合 -javaagent:opentelemetry-javaagent.jar 与 OTEL_EXPORTER_OTLP_ENDPOINT 上报）
+tracing:
+  enabled: false
+
+# 内容安全与敏感词过滤（默认关闭，开启后对单聊/群聊文本消息执行 DFA 匹配）
+moderation:
+  enabled: false
+  # REJECT（拒绝发送）或 MASK（替换为 *）
+  mode: "REJECT"
+  # 逗号分隔敏感词列表（生产建议通过 wordsFile 挂载外部词库，每行一词，# 开头为注释）
+  words: ""
+  wordsFile: ""

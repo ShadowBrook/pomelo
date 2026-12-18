@@ -20,10 +20,14 @@ import com.github.moxib.pomelo.logic.group.GroupManagementService;
 import com.github.moxib.pomelo.logic.group.GroupPullService;
 import com.github.moxib.pomelo.logic.media.MinioMediaUrlSigner;
 import com.github.moxib.pomelo.logic.media.UploadService;
+import com.github.moxib.pomelo.logic.moderation.ContentFilter;
+import com.github.moxib.pomelo.logic.moderation.ModerationRepository;
+import com.github.moxib.pomelo.logic.moderation.PgModerationRepository;
 import com.github.moxib.pomelo.logic.profile.ProfileService;
 import com.github.moxib.pomelo.logic.shared.PushRouter;
 import com.github.moxib.pomelo.mq.MqTransport;
 import com.github.moxib.pomelo.common.ImMessage;
+import com.github.moxib.pomelo.observability.TraceContext;
 import com.github.moxib.pomelo.seqsvr.client.SeqClientService;
 import com.github.moxib.pomelo.logic.id.SnowflakeIdGenerator;
 import com.github.moxib.pomelo.logic.group.GroupMemberContextCache;
@@ -46,6 +50,8 @@ import io.vertx.core.VerticleBase;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonObject;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -108,13 +114,15 @@ public class LogicVerticle extends VerticleBase {
         var mediaUrlSigner = new MinioMediaUrlSigner(presigner);
         uploadService = new UploadService(presigner);
 
+        ModerationRepository moderationRepo = new PgModerationRepository(PgPoolFactory.get(vertx));
+        ContentFilter contentFilter = ContentFilter.fromConfig();
         ackService = new AckService(pushRouter, messageRepo);
-        authService = new AuthService(vertx);
+        authService = new AuthService(vertx, moderationRepo);
         pullService = new PullService(messageRepo, mediaUrlSigner);
         ctrlService = new CtrlService();
         var groupRepo = new PgGroupRepository(vertx);
         var groupCtxCache = new GroupMemberContextCache(vertx, groupRepo);
-        c2gService = new C2GService(pushRouter, groupRepo, groupCtxCache, seqClient, snowflake, mediaUrlSigner);
+        c2gService = new C2GService(pushRouter, groupRepo, groupCtxCache, seqClient, snowflake, mediaUrlSigner, contentFilter);
         friendService = new FriendService(vertx, pushRouter, mediaUrlSigner);
         groupService = new GroupManagementService(pushRouter, groupRepo, snowflake, messageRepo, mediaUrlSigner, groupCtxCache);
         groupPullService = new GroupPullService(groupRepo, messageRepo, mediaUrlSigner);
@@ -138,7 +146,7 @@ public class LogicVerticle extends VerticleBase {
             aiConfig.format(), aiConfig.dailyQuota());
         }
         c2cService = new C2CService(pushRouter, messageRepo, seqClient, snowflake, mediaUrlSigner,
-          streamService, aiReplyService);
+          streamService, aiReplyService, contentFilter);
 
         // 音视频通话：token 签发 + 房间管理 + Redis 态 + 记录落库
         var livekitTokens = new LiveKitTokenService();
@@ -189,21 +197,33 @@ public class LogicVerticle extends VerticleBase {
    * 用户身份由 gateway 从 AUTH_REQ token 自行解析，logic 响应不再携带内部字段。
    */
   private void dispatch(Message<Buffer> msg, Function<ImMessage, Future<ImMessage>> processor) {
-    try {
+    String traceId = TraceContext.extractTraceId(msg.headers());
+    String headerUserId = msg.headers() != null ? msg.headers().get(TraceContext.HEADER_USER_ID) : null;
+    String headerMsgId = msg.headers() != null ? msg.headers().get(TraceContext.HEADER_MESSAGE_ID) : null;
+    Context otelCtx = TraceContext.extractOtelContext(msg.headers());
+    try (Scope ignored = otelCtx.makeCurrent()) {
       ImMessage request = new ImMessage();
       // 跳过 4 字节长度前缀（encodeToWire 的格式）
       Buffer body = msg.body();
       request.readFromWire(body.getBuffer(4, body.length()));
-      processor.apply(request).onComplete(ar -> {
-        if (ar.succeeded()) {
-          msg.reply(ar.result().encodeToWire());
-        } else {
-          LOG.error("Service 处理失败: {}", ar.cause().getMessage());
-          msg.fail(500, ar.cause().getMessage());
-        }
-      });
+      Map<String, String> vh = request.getVarHeaders();
+      String userId = (headerUserId != null && !headerUserId.isBlank())
+        ? headerUserId : (vh != null ? vh.get("userId") : null);
+      String messageId = (headerMsgId != null && !headerMsgId.isBlank())
+        ? headerMsgId : request.getMessageId();
+      String resolvedTraceId = (traceId != null && !traceId.isBlank())
+        ? traceId : TraceContext.currentOtelTraceId();
+      TraceContext.runInIsolatedContext(resolvedTraceId, userId, messageId, () ->
+        processor.apply(request).onComplete(ar -> {
+          if (ar.succeeded()) {
+            msg.reply(ar.result().encodeToWire());
+          } else {
+            LOG.error("Service 处理失败: {}", ar.cause().getMessage());
+            msg.fail(500, ar.cause().getMessage());
+          }
+        }));
     } catch (Exception e) {
-      LOG.error("消息解码失败", e);
+      TraceContext.runInIsolatedContext(traceId, headerUserId, headerMsgId, () -> LOG.error("消息解码失败", e));
       msg.fail(400, "Bad request: " + e.getMessage());
     }
   }
