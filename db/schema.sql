@@ -58,12 +58,12 @@ COMMENT ON COLUMN im_group.created_at   IS '创建时间 (Unix毫秒)';
 COMMENT ON COLUMN im_group.updated_at   IS '更新时间 (Unix毫秒)';
 
 
--- 3. 单聊消息表
---    id  : 雪花ID，服务端生成，作为消息主键
+-- 3. 单聊消息表（按 created_at 按月 RANGE 分区，支持分区裁剪与 DETACH/DROP 冷数据归档）
+--    id  : 雪花ID，服务端生成，与分区键 created_at 组成复合主键
 --    seq : seqsvr 收件人同步版本号，写扩散信箱维度单调递增
 --    content : 文本消息存原文，图片/视频/文件存资源对象 key JSON
 CREATE TABLE IF NOT EXISTS im_message_c2c (
-    id              BIGINT       NOT NULL,           -- 雪花ID (客户端生成)
+    id              BIGINT       NOT NULL,           -- 雪花ID (服务端生成)
     sender_id       BIGINT       NOT NULL,           -- 发送者 ID (im_user.id)
     recipient_id    BIGINT       NOT NULL,           -- 接收者 ID (im_user.id)
     conversation_id VARCHAR(48)  NOT NULL,           -- 会话ID (min_id:max_id 格式, 如 "337432242848534528:337432242848534529")
@@ -71,16 +71,13 @@ CREATE TABLE IF NOT EXISTS im_message_c2c (
     content         TEXT,                            -- 文本内容或资源链接
     seq             BIGINT       NOT NULL,           -- seqsvr 收件人同步版本号 (写扩散信箱递增序号)
     status          SMALLINT     NOT NULL DEFAULT 0, -- 0=已发送, 1=已送达, 2=已读
-    created_at      BIGINT       NOT NULL,           -- 创建时间 (Unix毫秒)
+    created_at      BIGINT       NOT NULL,           -- 创建时间 (Unix毫秒，分区键)
     client_msg_id   BIGINT       NOT NULL,           -- 客户端消息 ID (发送端生成, 重试幂等去重)
-    PRIMARY KEY (id, sender_id),
-    -- 幂等唯一键：分区表唯一约束必须包含分区键 sender_id，
-    -- 服务端 INSERT ... ON CONFLICT (sender_id, client_msg_id) DO NOTHING 实现原子重试幂等
-    CONSTRAINT uq_c2c_client_msg UNIQUE (sender_id, client_msg_id)
-) PARTITION BY HASH (sender_id);
+    PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
 
-COMMENT ON TABLE  im_message_c2c              IS '单聊消息表 (HASH分区)';
-COMMENT ON COLUMN im_message_c2c.id           IS '雪花ID (客户端生成)';
+COMMENT ON TABLE  im_message_c2c              IS '单聊消息表 (按月 RANGE 分区)';
+COMMENT ON COLUMN im_message_c2c.id           IS '雪花ID (服务端生成)';
 COMMENT ON COLUMN im_message_c2c.sender_id    IS '发送者 im_user.id';
 COMMENT ON COLUMN im_message_c2c.recipient_id    IS '接收者 im_user.id';
 COMMENT ON COLUMN im_message_c2c.conversation_id IS '会话ID (min_id:max_id, 如 123:456)';
@@ -88,17 +85,67 @@ COMMENT ON COLUMN im_message_c2c.msg_type        IS '1=text, 2=image, 3=voice, 4
 COMMENT ON COLUMN im_message_c2c.content      IS '文本内容或资源链接 (文本直接存, 图片/视频/文件存URL)';
 COMMENT ON COLUMN im_message_c2c.seq          IS 'seqsvr 收件人同步版本号（写扩散信箱递增序号，收件人维度）；会话内排序请用 created_at';
 COMMENT ON COLUMN im_message_c2c.status       IS '0=已发送, 1=已送达, 2=已读';
-COMMENT ON COLUMN im_message_c2c.created_at   IS '创建时间 (Unix毫秒)';
-COMMENT ON COLUMN im_message_c2c.client_msg_id IS '客户端消息 ID (发送端生成, 服务端按 (sender_id, client_msg_id) 幂等去重)';
+COMMENT ON COLUMN im_message_c2c.created_at   IS '创建时间 (Unix毫秒，分区键)';
+COMMENT ON COLUMN im_message_c2c.client_msg_id IS '客户端消息 ID (发送端生成, 配合 im_message_c2c_dedup 实现跨月原子幂等)';
 
-CREATE TABLE IF NOT EXISTS im_message_c2c_p0 PARTITION OF im_message_c2c FOR VALUES WITH (modulus 4, remainder 0);
-CREATE TABLE IF NOT EXISTS im_message_c2c_p1 PARTITION OF im_message_c2c FOR VALUES WITH (modulus 4, remainder 1);
-CREATE TABLE IF NOT EXISTS im_message_c2c_p2 PARTITION OF im_message_c2c FOR VALUES WITH (modulus 4, remainder 2);
-CREATE TABLE IF NOT EXISTS im_message_c2c_p3 PARTITION OF im_message_c2c FOR VALUES WITH (modulus 4, remainder 3);
+-- 3b. 单聊消息重试幂等去重表（PostgreSQL 分区表唯一约束必须含分区键 created_at，
+--     单独拆出紧凑去重表确保跨秒/跨月客户端重试仍能按 (sender_id, client_msg_id) 原子幂等，
+--     同时记录 created_at 让回查直接命中单个月分区）
+CREATE TABLE IF NOT EXISTS im_message_c2c_dedup (
+    sender_id     BIGINT NOT NULL,
+    client_msg_id BIGINT NOT NULL,
+    message_id    BIGINT NOT NULL,
+    created_at    BIGINT NOT NULL,
+    PRIMARY KEY (sender_id, client_msg_id)
+);
 
--- 会话维度查询索引（双向会话，按 conversation_id + created_at DESC + id DESC 排序）
+CREATE INDEX IF NOT EXISTS idx_c2c_dedup_created_at ON im_message_c2c_dedup (created_at);
+
+-- 自动预建当月及未来 months_ahead 个月的 RANGE 分区 + DEFAULT 兜底分区
+CREATE OR REPLACE FUNCTION pomelo_ensure_c2c_partitions(months_ahead INT DEFAULT 6)
+RETURNS VOID AS $$
+DECLARE
+    m INT;
+    start_ts TIMESTAMPTZ;
+    end_ts TIMESTAMPTZ;
+    start_ms BIGINT;
+    end_ms BIGINT;
+    part_name TEXT;
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_partitioned_table pt ON pt.partrelid = c.oid
+        WHERE c.relname = 'im_message_c2c' AND pt.partstrat = 'r'
+    ) THEN
+        RAISE NOTICE 'im_message_c2c 尚未切换为 RANGE 分区，请先执行 db/migrations/2026-12-18-c2c-range-partition.sql';
+        RETURN;
+    END IF;
+
+    EXECUTE 'CREATE TABLE IF NOT EXISTS im_message_c2c_default PARTITION OF im_message_c2c DEFAULT';
+
+    FOR m IN -1..GREATEST(0, months_ahead) LOOP
+        start_ts := date_trunc('month', now() AT TIME ZONE 'UTC') + make_interval(months => m);
+        end_ts := start_ts + interval '1 month';
+        start_ms := (EXTRACT(EPOCH FROM start_ts) * 1000)::BIGINT;
+        end_ms := (EXTRACT(EPOCH FROM end_ts) * 1000)::BIGINT;
+        part_name := 'im_message_c2c_' || to_char(start_ts, 'YYYYMM');
+        IF to_regclass(part_name) IS NULL THEN
+            EXECUTE format(
+                'CREATE TABLE %I PARTITION OF im_message_c2c FOR VALUES FROM (%s) TO (%s)',
+                part_name, start_ms, end_ms
+            );
+        END IF;
+    END LOOP;
+END;
+$$ LANGUAGE plpgsql;
+
+SELECT pomelo_ensure_c2c_partitions(6);
+
+-- 会话维度查询索引（双向会话，按 conversation_id + created_at DESC + id DESC 排序，配合 created_at 分区裁剪）
 CREATE INDEX IF NOT EXISTS idx_c2c_conversation ON im_message_c2c (conversation_id, created_at DESC, id DESC);
--- 离线拉取索引（收件人信箱按 seq 增量有序拉取；seq 为收件人同步版本号）
+-- 全量同步拉取索引（含已读，供换机/重装按 seq 增量恢复）
+CREATE INDEX IF NOT EXISTS idx_c2c_recipient_seq ON im_message_c2c (recipient_id, seq);
+-- 未读/待处理拉取与未读计数部分索引（status < 2）
 CREATE INDEX IF NOT EXISTS idx_c2c_recipient_pending ON im_message_c2c (recipient_id, seq) WHERE status < 2;
 -- BRIN 索引：全局时间范围扫描，体积极小
 CREATE INDEX IF NOT EXISTS idx_c2c_created_at_brin ON im_message_c2c USING BRIN (created_at);

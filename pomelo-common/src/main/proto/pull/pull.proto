@@ -18,6 +18,10 @@ message PullReq {
     // 会话历史拉取的 id 游标：已拥有最旧一条的消息 id，与 seq 同毫秒的消息靠它决胜回退；
     // 0 = 不带（首页，或旧客户端只带时间游标）
     int64 before_id = 3;
+    // 同步拉取是否包含已读消息（status=2）：
+    // false/未传（默认）= 仅拉取未读/待处理消息（status < 2，兼容旧客户端）；
+    // true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+    optional bool include_read = 4;
 }
 
 message PullResp {

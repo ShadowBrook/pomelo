@@ -66,6 +66,11 @@ public class PullService {
         String conversationId = MessageRecord.buildConversationId(resolvedUserId, resolvedPeerId);
         return messageRepo.pullConversation(conversationId, cursor, req.getBeforeId(), limit)
             .compose(records -> sendPullResp(message, records, limit));
+      } else if (req.getIncludeRead()) {
+        LOG.info("全量同步拉取（含已读）: userId={}({}) sinceSeq={} limit={}",
+          userId, resolvedUserId, cursor, limit);
+        return messageRepo.pullSinceSeq(resolvedUserId, cursor, limit)
+          .compose(records -> sendPullResp(message, records, limit));
       } else {
         LOG.info("拉取离线消息: userId={}({}) sinceSeq={} limit={}",
           userId, resolvedUserId, cursor, limit);
@@ -119,6 +124,8 @@ public class PullService {
           mc.putExt("senderNickname", senderInfo.nickname());
         }
         mc.putExt("seq", String.valueOf(r.getSeq()));
+        // 携带消息状态（0=已发送, 1=已送达, 2=已读），供 include_read=true 同步拉取时区分未读数
+        mc.putExt("status", String.valueOf(r.getStatus()));
         // clientMsgId 供多端/重连场景与本地乐观气泡合并去重
         if (r.getClientMsgId() != 0) {
           mc.putExt("clientMsgId", String.valueOf(r.getClientMsgId()));

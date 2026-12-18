@@ -49,6 +49,29 @@ public final class PullProto {
      * @return The beforeId.
      */
     long getBeforeId();
+
+    /**
+     * <pre>
+     * 同步拉取是否包含已读消息（status=2）：
+     * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+     * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+     * </pre>
+     *
+     * <code>optional bool include_read = 4;</code>
+     * @return Whether the includeRead field is set.
+     */
+    boolean hasIncludeRead();
+    /**
+     * <pre>
+     * 同步拉取是否包含已读消息（status=2）：
+     * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+     * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+     * </pre>
+     *
+     * <code>optional bool include_read = 4;</code>
+     * @return The includeRead.
+     */
+    boolean getIncludeRead();
   }
   /**
    * <pre>
@@ -91,6 +114,7 @@ public final class PullProto {
               com.github.moxib.pomelo.proto.pull.PullProto.PullReq.class, com.github.moxib.pomelo.proto.pull.PullProto.PullReq.Builder.class);
     }
 
+    private int bitField0_;
     public static final int LIMIT_FIELD_NUMBER = 1;
     private int limit_ = 0;
     /**
@@ -137,6 +161,37 @@ public final class PullProto {
       return beforeId_;
     }
 
+    public static final int INCLUDE_READ_FIELD_NUMBER = 4;
+    private boolean includeRead_ = false;
+    /**
+     * <pre>
+     * 同步拉取是否包含已读消息（status=2）：
+     * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+     * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+     * </pre>
+     *
+     * <code>optional bool include_read = 4;</code>
+     * @return Whether the includeRead field is set.
+     */
+    @java.lang.Override
+    public boolean hasIncludeRead() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * 同步拉取是否包含已读消息（status=2）：
+     * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+     * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+     * </pre>
+     *
+     * <code>optional bool include_read = 4;</code>
+     * @return The includeRead.
+     */
+    @java.lang.Override
+    public boolean getIncludeRead() {
+      return includeRead_;
+    }
+
     private byte memoizedIsInitialized = -1;
     @java.lang.Override
     public final boolean isInitialized() {
@@ -160,6 +215,9 @@ public final class PullProto {
       if (beforeId_ != 0L) {
         output.writeInt64(3, beforeId_);
       }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeBool(4, includeRead_);
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -180,6 +238,10 @@ public final class PullProto {
       if (beforeId_ != 0L) {
         size += com.google.protobuf.CodedOutputStream
           .computeInt64Size(3, beforeId_);
+      }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBoolSize(4, includeRead_);
       }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
@@ -202,6 +264,11 @@ public final class PullProto {
           != other.getSeq()) return false;
       if (getBeforeId()
           != other.getBeforeId()) return false;
+      if (hasIncludeRead() != other.hasIncludeRead()) return false;
+      if (hasIncludeRead()) {
+        if (getIncludeRead()
+            != other.getIncludeRead()) return false;
+      }
       if (!getUnknownFields().equals(other.getUnknownFields())) return false;
       return true;
     }
@@ -221,6 +288,11 @@ public final class PullProto {
       hash = (37 * hash) + BEFORE_ID_FIELD_NUMBER;
       hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
           getBeforeId());
+      if (hasIncludeRead()) {
+        hash = (37 * hash) + INCLUDE_READ_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+            getIncludeRead());
+      }
       hash = (29 * hash) + getUnknownFields().hashCode();
       memoizedHashCode = hash;
       return hash;
@@ -361,6 +433,7 @@ public final class PullProto {
         limit_ = 0;
         seq_ = 0L;
         beforeId_ = 0L;
+        includeRead_ = false;
         return this;
       }
 
@@ -403,6 +476,12 @@ public final class PullProto {
         if (((from_bitField0_ & 0x00000004) != 0)) {
           result.beforeId_ = beforeId_;
         }
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.includeRead_ = includeRead_;
+          to_bitField0_ |= 0x00000001;
+        }
+        result.bitField0_ |= to_bitField0_;
       }
 
       @java.lang.Override
@@ -458,6 +537,9 @@ public final class PullProto {
         if (other.getBeforeId() != 0L) {
           setBeforeId(other.getBeforeId());
         }
+        if (other.hasIncludeRead()) {
+          setIncludeRead(other.getIncludeRead());
+        }
         this.mergeUnknownFields(other.getUnknownFields());
         onChanged();
         return this;
@@ -499,6 +581,11 @@ public final class PullProto {
                 bitField0_ |= 0x00000004;
                 break;
               } // case 24
+              case 32: {
+                includeRead_ = input.readBool();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -647,6 +734,70 @@ public final class PullProto {
       public Builder clearBeforeId() {
         bitField0_ = (bitField0_ & ~0x00000004);
         beforeId_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private boolean includeRead_ ;
+      /**
+       * <pre>
+       * 同步拉取是否包含已读消息（status=2）：
+       * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+       * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+       * </pre>
+       *
+       * <code>optional bool include_read = 4;</code>
+       * @return Whether the includeRead field is set.
+       */
+      @java.lang.Override
+      public boolean hasIncludeRead() {
+        return ((bitField0_ & 0x00000008) != 0);
+      }
+      /**
+       * <pre>
+       * 同步拉取是否包含已读消息（status=2）：
+       * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+       * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+       * </pre>
+       *
+       * <code>optional bool include_read = 4;</code>
+       * @return The includeRead.
+       */
+      @java.lang.Override
+      public boolean getIncludeRead() {
+        return includeRead_;
+      }
+      /**
+       * <pre>
+       * 同步拉取是否包含已读消息（status=2）：
+       * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+       * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+       * </pre>
+       *
+       * <code>optional bool include_read = 4;</code>
+       * @param value The includeRead to set.
+       * @return This builder for chaining.
+       */
+      public Builder setIncludeRead(boolean value) {
+
+        includeRead_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * 同步拉取是否包含已读消息（status=2）：
+       * false/未传（默认）= 仅拉取未读/待处理消息（status &lt; 2，兼容旧客户端）；
+       * true = 按 seq 全量增量同步（供换机/重装恢复历史），单条消息是否已读见 ext.status
+       * </pre>
+       *
+       * <code>optional bool include_read = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearIncludeRead() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        includeRead_ = false;
         onChanged();
         return this;
       }
@@ -2789,14 +2940,16 @@ public final class PullProto {
   static {
     java.lang.String[] descriptorData = {
       "\n\017pull/pull.proto\022\007im.pull\032\023common/commo" +
-      "n.proto\"8\n\007PullReq\022\r\n\005limit\030\001 \001(\005\022\013\n\003seq" +
-      "\030\002 \001(\003\022\021\n\tbefore_id\030\003 \001(\003\"h\n\010PullResp\022\014\n" +
-      "\004code\030\001 \001(\005\022\017\n\007message\030\002 \001(\t\022+\n\010messages" +
-      "\030\003 \003(\0132\031.im.common.MessageContent\022\020\n\010has" +
-      "_more\030\004 \001(\010\"W\n\017PullGroupMsgReq\022\020\n\010group_" +
-      "id\030\001 \001(\003\022\016\n\006cursor\030\002 \001(\003\022\r\n\005limit\030\003 \001(\005\022" +
-      "\023\n\013is_backward\030\004 \001(\010B/\n\"com.github.moxib" +
-      ".pomelo.proto.pullB\tPullProtob\006proto3"
+      "n.proto\"d\n\007PullReq\022\r\n\005limit\030\001 \001(\005\022\013\n\003seq" +
+      "\030\002 \001(\003\022\021\n\tbefore_id\030\003 \001(\003\022\031\n\014include_rea" +
+      "d\030\004 \001(\010H\000\210\001\001B\017\n\r_include_read\"h\n\010PullRes" +
+      "p\022\014\n\004code\030\001 \001(\005\022\017\n\007message\030\002 \001(\t\022+\n\010mess" +
+      "ages\030\003 \003(\0132\031.im.common.MessageContent\022\020\n" +
+      "\010has_more\030\004 \001(\010\"W\n\017PullGroupMsgReq\022\020\n\010gr" +
+      "oup_id\030\001 \001(\003\022\016\n\006cursor\030\002 \001(\003\022\r\n\005limit\030\003 " +
+      "\001(\005\022\023\n\013is_backward\030\004 \001(\010B/\n\"com.github.m" +
+      "oxib.pomelo.proto.pullB\tPullProtob\006proto" +
+      "3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -2808,7 +2961,7 @@ public final class PullProto {
     internal_static_im_pull_PullReq_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_im_pull_PullReq_descriptor,
-        new java.lang.String[] { "Limit", "Seq", "BeforeId", });
+        new java.lang.String[] { "Limit", "Seq", "BeforeId", "IncludeRead", });
     internal_static_im_pull_PullResp_descriptor =
       getDescriptor().getMessageTypes().get(1);
     internal_static_im_pull_PullResp_fieldAccessorTable = new

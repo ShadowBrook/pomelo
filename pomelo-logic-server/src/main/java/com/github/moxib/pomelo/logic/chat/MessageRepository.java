@@ -37,6 +37,19 @@ public interface MessageRepository {
   /** 拉取待处理消息（status < 2）。按接收方 im_user.id 查询 */
   Future<List<MessageRecord>> pullPending(long recipientId, long sinceSeq, int limit);
 
+  /**
+   * 按 seq 全量增量同步拉取（包含已读消息 status=2），供换机/重装恢复历史。
+   * 单条消息是否已读由调用方根据 {@link MessageRecord#getStatus()} 区分，不再与同步拉取耦合。
+   */
+  default Future<List<MessageRecord>> pullSinceSeq(long recipientId, long sinceSeq, int limit) {
+    return pullPending(recipientId, sinceSeq, limit);
+  }
+
+  /** 统计收件人未读消息数（status < 2），与同步拉取解耦 */
+  default Future<Long> countUnread(long recipientId) {
+    return Future.succeededFuture(0L);
+  }
+
   /** 按 messageId 查询消息 */
   Future<MessageRecord> findById(long messageId);
 

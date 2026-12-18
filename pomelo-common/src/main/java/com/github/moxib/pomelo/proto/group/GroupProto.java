@@ -2098,7 +2098,7 @@ public final class GroupProto {
 
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -2107,7 +2107,7 @@ public final class GroupProto {
     boolean hasMessage();
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -2116,7 +2116,7 @@ public final class GroupProto {
     com.github.moxib.pomelo.proto.common.CommonProto.MessageContent getMessage();
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -2301,7 +2301,7 @@ public final class GroupProto {
     private com.github.moxib.pomelo.proto.common.CommonProto.MessageContent message_;
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -2313,7 +2313,7 @@ public final class GroupProto {
     }
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -2325,7 +2325,7 @@ public final class GroupProto {
     }
     /**
      * <pre>
-     * 推送的消息内容
+     * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
      * </pre>
      *
      * <code>.im.common.MessageContent message = 3;</code>
@@ -3142,7 +3142,7 @@ public final class GroupProto {
           com.github.moxib.pomelo.proto.common.CommonProto.MessageContent, com.github.moxib.pomelo.proto.common.CommonProto.MessageContent.Builder, com.github.moxib.pomelo.proto.common.CommonProto.MessageContentOrBuilder> messageBuilder_;
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3153,7 +3153,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3168,7 +3168,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3188,7 +3188,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3206,7 +3206,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3231,7 +3231,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3248,7 +3248,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3260,7 +3260,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>
@@ -3275,7 +3275,7 @@ public final class GroupProto {
       }
       /**
        * <pre>
-       * 推送的消息内容
+       * 推送的消息内容（proto3 子消息天然可选；sync_only=true 时省略，客户端按需拉取）
        * </pre>
        *
        * <code>.im.common.MessageContent message = 3;</code>

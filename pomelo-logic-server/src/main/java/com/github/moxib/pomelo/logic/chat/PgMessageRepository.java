@@ -27,19 +27,24 @@ public class PgMessageRepository implements MessageRepository {
 
   private static final Logger LOG = LoggerFactory.getLogger(PgMessageRepository.class);
 
-  // 幂等唯一键 uq_c2c_client_msg (sender_id, client_msg_id) 由分区键 sender_id 参与构成，
-  // 重试冲突时 DO NOTHING，rowCount=0 由调用方查回原消息
+  // 通过 im_message_c2c_dedup 实现跨月/跨分区原子重试幂等（RANGE 分区表唯一约束必须含 created_at），
+  // 同一 CTE 内先占去重键再落消息表，兼容新 RANGE 分区表与未迁移的旧 HASH 分区表。
   private static final String SAVE_SQL = """
+    WITH dedup AS (
+      INSERT INTO im_message_c2c_dedup (sender_id, client_msg_id, message_id, created_at)
+      VALUES ($2, $10, $1, $9)
+      ON CONFLICT (sender_id, client_msg_id) DO NOTHING
+      RETURNING 1
+    )
     INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (sender_id, client_msg_id) DO NOTHING
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+    FROM dedup
+    ON CONFLICT DO NOTHING
     """;
 
   // 流式收尾幂等：finish 重试携带同一 stream_id（消息主键）与 client_msg_id，
-  // 不指定冲突目标，任一唯一约束冲突都 DO NOTHING（rowCount=0 时调用方查回原消息）
-  private static final String SAVE_IDEMPOTENT_SQL = """
-    INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
-    """;
+  // 同样通过 dedup CTE + ON CONFLICT DO NOTHING 保证任意唯一约束冲突都跳过。
+  private static final String SAVE_IDEMPOTENT_SQL = SAVE_SQL;
 
   private static final String BATCH_UPDATE_STATUS_SQL = """
     UPDATE im_message_c2c SET status = $1 WHERE id = ANY($2) AND recipient_id = $3 AND status < $1
@@ -48,6 +53,16 @@ public class PgMessageRepository implements MessageRepository {
   private static final String PULL_PENDING_SQL = """
     SELECT id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at
     FROM im_message_c2c WHERE recipient_id = $1 AND seq > $2 AND status < 2 ORDER BY seq LIMIT $3
+    """;
+
+  // 全量同步拉取（含已读 status=2），供换机/重装按 seq 恢复历史，与未读过滤解耦
+  private static final String PULL_SINCE_SEQ_SQL = """
+    SELECT id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at
+    FROM im_message_c2c WHERE recipient_id = $1 AND seq > $2 ORDER BY seq LIMIT $3
+    """;
+
+  private static final String COUNT_UNREAD_SQL = """
+    SELECT COUNT(*) AS cnt FROM im_message_c2c WHERE recipient_id = $1 AND status < 2
     """;
 
   private static final String FIND_BY_ID_SQL = """
@@ -60,10 +75,13 @@ public class PgMessageRepository implements MessageRepository {
     FROM im_message_c2c WHERE id = ANY($1) AND recipient_id = $2
     """;
 
+  // 先命中 im_message_c2c_dedup 主键并带上 created_at 条件，让 PG 直接裁剪到单个月分区
   private static final String FIND_BY_SENDER_AND_CLIENT_MSG_SQL = """
-    SELECT id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at
-    FROM im_message_c2c WHERE sender_id = $1 AND client_msg_id = $2
-    ORDER BY id DESC LIMIT 1
+    SELECT m.id, m.sender_id, m.recipient_id, m.conversation_id, m.msg_type, m.content, m.seq, m.status, m.created_at
+    FROM im_message_c2c_dedup d
+    JOIN im_message_c2c m ON m.id = d.message_id AND m.created_at = d.created_at
+    WHERE d.sender_id = $1 AND d.client_msg_id = $2
+    LIMIT 1
     """;
 
   // 过滤与排序使用同一组键（created_at, id）：同一毫秒内的消息靠 id 决胜回退，
@@ -171,6 +189,24 @@ public class PgMessageRepository implements MessageRepository {
         for (Row row : rows) list.add(rowToRecord(row));
         return list;
       });
+  }
+
+  @Override
+  public Future<List<MessageRecord>> pullSinceSeq(long recipientId, long sinceSeq, int limit) {
+    return pool.preparedQuery(PULL_SINCE_SEQ_SQL)
+      .execute(Tuple.of(recipientId, sinceSeq, limit))
+      .map(rows -> {
+        List<MessageRecord> list = new ArrayList<>();
+        for (Row row : rows) list.add(rowToRecord(row));
+        return list;
+      });
+  }
+
+  @Override
+  public Future<Long> countUnread(long recipientId) {
+    return readPool.preparedQuery(COUNT_UNREAD_SQL)
+      .execute(Tuple.of(recipientId))
+      .map(rows -> rows.size() > 0 ? rows.iterator().next().getLong("cnt") : 0L);
   }
 
   @Override
