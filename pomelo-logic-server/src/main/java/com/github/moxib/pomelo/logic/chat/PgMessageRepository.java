@@ -27,8 +27,8 @@ public class PgMessageRepository implements MessageRepository {
 
   private static final Logger LOG = LoggerFactory.getLogger(PgMessageRepository.class);
 
-  // 通过 im_message_c2c_dedup 实现跨月/跨分区原子重试幂等（RANGE 分区表唯一约束必须含 created_at），
-  // 同一 CTE 内先占去重键再落消息表，兼容新 RANGE 分区表与未迁移的旧 HASH 分区表。
+  // RANGE(created_at) 分区表唯一约束必须含分区键，客户端重试会携带新的 created_at，
+  // 因此通过 im_message_c2c_dedup 在同一 CTE 内先占 (sender_id, client_msg_id) 去重键再落消息表。
   private static final String SAVE_SQL = """
     WITH dedup AS (
       INSERT INTO im_message_c2c_dedup (sender_id, client_msg_id, message_id, created_at)
@@ -39,7 +39,7 @@ public class PgMessageRepository implements MessageRepository {
     INSERT INTO im_message_c2c (id, sender_id, recipient_id, conversation_id, msg_type, content, seq, status, created_at, client_msg_id)
     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
     FROM dedup
-    ON CONFLICT DO NOTHING
+    ON CONFLICT (id, created_at) DO NOTHING
     """;
 
   // 流式收尾幂等：finish 重试携带同一 stream_id（消息主键）与 client_msg_id，
